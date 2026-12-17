@@ -21,25 +21,10 @@ index 0000000..17fafb7
 +}
 +module.exports = { excluded, qualifies };
 diff --git a/swiggy-telegram-bot/src/cron-runner.js b/swiggy-telegram-bot/src/cron-runner.js
-index ac0d205..de552f4 100644
+index ac0d205..5f0231d 100644
 --- a/swiggy-telegram-bot/src/cron-runner.js
 +++ b/swiggy-telegram-bot/src/cron-runner.js
-@@ -102,7 +102,13 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
-   const tag = campaignCfg.tag || '';
-   const headerName = tag ? `${tag} ${name}` : name;
-   const subcategories = campaignCfg.subcategories || [];
--  const searchKeywords = campaignCfg.searchKeywords || [];
-+  const extra = {
-+    fresh: ['milk','bread'], grocery: ['sugar','salt'], treats: ['dark chocolate','wafer'],
-+    munchies: ['pistachio','raisins'], beverages: ['cold coffee','coconut water'],
-+    personalCare: ['toothpaste','soap'], lifestyle: ['diapers','baby wipes'],
-+    household: ['dishwasher tablets','garbage bags'], clearance: ['power bank','charging cable']
-+  };
-+  const searchKeywords = [...(campaignCfg.searchKeywords || []), ...(extra[campaignKey] || [])];
- 
-   console.log(`\n--- Running ${name} (${subcategories.length} Subcategories, ${searchKeywords.length} Search Keywords) ---`);
- 
-@@ -139,6 +145,7 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
+@@ -139,6 +139,7 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
    }
  
    if (items.length > 0) {
@@ -47,7 +32,7 @@ index ac0d205..de552f4 100644
      const refreshCycle = campaignCfg.refreshCycle || 'daily';
      const weeklyResetDay = campaignCfg.weeklyResetDay !== undefined ? campaignCfg.weeklyResetDay : 1;
      const weeklyCategories = campaignCfg.weeklyCategories || config.weeklyCategories || ['Electronics and Appliances'];
-@@ -443,6 +450,7 @@ async function main() {
+@@ -443,6 +444,7 @@ async function main() {
          anyWorkerFailed = true;
        } else {
          console.log(`[NOICE] Scraped ${items.length} items.`);
