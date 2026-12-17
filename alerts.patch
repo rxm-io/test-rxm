@@ -1,8 +1,45 @@
+diff --git a/swiggy-telegram-bot/src/alertPolicy.js b/swiggy-telegram-bot/src/alertPolicy.js
+new file mode 100644
+index 0000000..17fafb7
+--- /dev/null
++++ b/swiggy-telegram-bot/src/alertPolicy.js
+@@ -0,0 +1,16 @@
++const seasonal = /christm[aá]s|christmas|chrismas|christmass|xmas|क्रिसमस|क्रिस्मस|बड़ादिन|বড়দিন|ক্রিসমাস|🎄|🎅|🤶|🧑‍🎄|☃|⛄|santaclaus|secretsanta|santahat|santacap|santasuit|santacostume|santatopi|reindeer|jinglebells?|adventcalendar|yuletide|yuletree|nativityset|nativityscene|festivewreath|treetopper|snowman|gingerbreadhouse|christmastree|mistletoe|candycane|plumcake|holidayornament|xmastree|सांता|सैंटा/u;
++function excluded(item) {
++  return ['name','brand','category','subCategory','superCategory','pack','searchQuery','originalCategory','originalSubCategory'].some(field => {
++    const text = String(item[field] || '').normalize('NFKC').toLowerCase();
++    return /\b(santa|no[eë]l|christmas|christmastide|christkind|holly wreath|stocking fillers?)\b/u.test(text)
++      || seasonal.test(text.replace(/[\s\p{P}\p{Cf}]+/gu,''));
++  });
++}
++
++function qualifies(item, threshold) {
++  if (excluded(item) || !Number.isFinite(item.price) || item.price <= 0) return false;
++  const usual = item.history?.usual;
++  if (usual > 0 && item.price >= usual) return false;
++  return item.discount >= threshold || (usual > 0 && item.price <= usual * 0.70);
++}
++module.exports = { excluded, qualifies };
 diff --git a/swiggy-telegram-bot/src/cron-runner.js b/swiggy-telegram-bot/src/cron-runner.js
-index ac0d205..5f0231d 100644
+index ac0d205..de552f4 100644
 --- a/swiggy-telegram-bot/src/cron-runner.js
 +++ b/swiggy-telegram-bot/src/cron-runner.js
-@@ -139,6 +139,7 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
+@@ -102,7 +102,13 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
+   const tag = campaignCfg.tag || '';
+   const headerName = tag ? `${tag} ${name}` : name;
+   const subcategories = campaignCfg.subcategories || [];
+-  const searchKeywords = campaignCfg.searchKeywords || [];
++  const extra = {
++    fresh: ['milk','bread'], grocery: ['sugar','salt'], treats: ['dark chocolate','wafer'],
++    munchies: ['pistachio','raisins'], beverages: ['cold coffee','coconut water'],
++    personalCare: ['toothpaste','soap'], lifestyle: ['diapers','baby wipes'],
++    household: ['dishwasher tablets','garbage bags'], clearance: ['power bank','charging cable']
++  };
++  const searchKeywords = [...(campaignCfg.searchKeywords || []), ...(extra[campaignKey] || [])];
+ 
+   console.log(`\n--- Running ${name} (${subcategories.length} Subcategories, ${searchKeywords.length} Search Keywords) ---`);
+ 
+@@ -139,6 +145,7 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
    }
  
    if (items.length > 0) {
@@ -10,7 +47,7 @@ index ac0d205..5f0231d 100644
      const refreshCycle = campaignCfg.refreshCycle || 'daily';
      const weeklyResetDay = campaignCfg.weeklyResetDay !== undefined ? campaignCfg.weeklyResetDay : 1;
      const weeklyCategories = campaignCfg.weeklyCategories || config.weeklyCategories || ['Electronics and Appliances'];
-@@ -443,6 +444,7 @@ async function main() {
+@@ -443,6 +450,7 @@ async function main() {
          anyWorkerFailed = true;
        } else {
          console.log(`[NOICE] Scraped ${items.length} items.`);
@@ -19,9 +56,18 @@ index ac0d205..5f0231d 100644
            refreshCycle: cfg.refreshCycle || 'weekly',
            weeklyResetDay: cfg.weeklyResetDay !== undefined ? cfg.weeklyResetDay : 1
 diff --git a/swiggy-telegram-bot/src/dealTracker.js b/swiggy-telegram-bot/src/dealTracker.js
-index a90d2c3..4a61763 100644
+index a90d2c3..81f3949 100644
 --- a/swiggy-telegram-bot/src/dealTracker.js
 +++ b/swiggy-telegram-bot/src/dealTracker.js
+@@ -423,7 +423,7 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
+     }
+ 
+     // Layer 1: Worker / General Minimum Discount Threshold
+-    if (item.discount < threshold) {
++    if (!require('./alertPolicy').qualifies(item, threshold)) {
+       continue;
+     }
+ 
 @@ -459,6 +459,8 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
          existingAlert.searchLink = item.searchLink;
          existingAlert.productId = item.productId;
@@ -117,7 +163,7 @@ index 0000000..7f5520e
 +if (require.main === module) merge(process.argv[2]);
 +module.exports = { record, compare };
 diff --git a/swiggy-telegram-bot/src/notifier.js b/swiggy-telegram-bot/src/notifier.js
-index 7836215..d3688a8 100644
+index 7836215..e88fd94 100644
 --- a/swiggy-telegram-bot/src/notifier.js
 +++ b/swiggy-telegram-bot/src/notifier.js
 @@ -8,22 +8,28 @@ function escapeHtml(text) {
@@ -164,7 +210,15 @@ index 7836215..d3688a8 100644
  }
  
  function formatDealMessage(deal) {
-@@ -45,51 +51,14 @@ async function sendDealAlert(bot, chatId, deal) {
+@@ -31,6 +37,7 @@ function formatDealMessage(deal) {
+ }
+ 
+ async function sendDealAlert(bot, chatId, deal) {
++  if (require('./alertPolicy').excluded(deal)) return false;
+   const text = formatCompactItem(deal);
+ 
+   try {
+@@ -45,51 +52,14 @@ async function sendDealAlert(bot, chatId, deal) {
    }
  }
  
@@ -224,13 +278,14 @@ index 7836215..d3688a8 100644
  
  module.exports = {
 diff --git a/swiggy-telegram-bot/src/swiggyApi.js b/swiggy-telegram-bot/src/swiggyApi.js
-index e2de382..800cac4 100644
+index e2de382..34b4ca9 100644
 --- a/swiggy-telegram-bot/src/swiggyApi.js
 +++ b/swiggy-telegram-bot/src/swiggyApi.js
-@@ -115,6 +115,7 @@ function parseItemsFromData(data) {
+@@ -115,6 +115,8 @@ function parseItemsFromData(data) {
  
      items.push({
        skuId,
++      originalCategory: v.category, originalSubCategory: v.subCategoryType,
 +      historyKey: rawSku ? String(v.spinId || v.skuId) : null,
        productId: candidateId,
        name,

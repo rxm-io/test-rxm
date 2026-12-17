@@ -1,0 +1,27 @@
+name: Test alert rules
+on:
+  push:
+    paths:
+      - alerts.patch
+      - test-alerts.cjs
+      - .github/workflows/test.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: jairaj26/swiggy-instamart-deals
+          ref: 93b81bd33692fa4eefbef9c0732c55136bfe3898
+          path: source
+          persist-credentials: false
+      - run: |
+          git -C source apply ../alerts.patch
+          cp test-alerts.cjs source/
+          node source/test-alerts.cjs
