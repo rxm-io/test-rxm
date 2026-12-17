@@ -1,0 +1,122 @@
+name: Upstream updates
+on:
+  schedule:
+    - cron: '47 2 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Check, send a test summary, approve latest or restore previous version
+        required: true
+        default: check
+        options: [check, preview, approve, rollback]
+      sha:
+        description: Full 40-character SHA required for approve or rollback
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: upstream-review
+  cancel-in-progress: false
+env:
+  MODE: ${{ inputs.mode || 'check' }}
+  REQUESTED: ${{ inputs.sha }}
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.actor_id == '22415095' && github.triggering_actor == 'rxm-io'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      current: ${{ steps.pin.outputs.current }}
+      target: ${{ steps.plan.outputs.target }}
+      changed: ${{ steps.plan.outputs.changed }}
+      summary: ${{ steps.plan.outputs.summary }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: jairaj26/swiggy-instamart-deals
+          ref: main
+          fetch-depth: 0
+          path: source
+          persist-credentials: false
+      - id: pin
+        run: node upstream.cjs pin
+      - id: plan
+        run: node upstream.cjs plan
+  compatibility:
+    needs: inspect
+    if: needs.inspect.outputs.changed == 'true' || inputs.mode == 'preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: jairaj26/swiggy-instamart-deals
+          ref: ${{ needs.inspect.outputs.target }}
+          path: source
+          persist-credentials: false
+      - name: Apply local changes and test without production secrets
+        run: |
+          git -C source apply --check ../alerts.patch
+          git -C source apply ../alerts.patch
+          cd source
+          for file in swiggy-telegram-bot/src/*.js; do node --check "$file"; done
+          node -e "const c=require('./swiggy-telegram-bot/config.json').campaigns; for(const k of 'fresh grocery treats munchies beverages personalCare lifestyle household clearance'.split(' ')) if(!Array.isArray(c[k]?.subcategories)) throw Error('Missing category '+k)"
+          cp ../test-alerts.cjs .
+          node test-alerts.cjs
+  notify:
+    needs: [inspect, compatibility]
+    if: always() && !cancelled() && needs.inspect.result == 'success' && (inputs.mode == 'preview' || (needs.inspect.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.mode == 'check')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: seen
+        if: inputs.mode != 'preview'
+        uses: actions/cache/restore@v4
+        with:
+          key: notice-${{ needs.inspect.outputs.current }}-${{ needs.inspect.outputs.target }}-${{ needs.compatibility.result }}
+          path: .notice
+      - if: steps.seen.outputs.cache-hit != 'true'
+        env:
+          TARGET: ${{ needs.inspect.outputs.target }}
+          SUMMARY: ${{ needs.inspect.outputs.summary }}
+          RESULT: ${{ needs.compatibility.result }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          node upstream.cjs notify
+          touch .notice
+      - if: inputs.mode != 'preview' && steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: notice-${{ needs.inspect.outputs.current }}-${{ needs.inspect.outputs.target }}-${{ needs.compatibility.result }}
+          path: .notice
+  activate:
+    needs: [inspect, compatibility]
+    if: github.event_name == 'workflow_dispatch' && github.actor_id == '22415095' && github.triggering_actor == 'rxm-io' && (inputs.mode == 'approve' || inputs.mode == 'rollback') && github.run_attempt == 1
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Activate only the approved commit
+        env:
+          EXPECTED: ${{ needs.inspect.outputs.current }}
+          TARGET: ${{ needs.inspect.outputs.target }}
+        run: |
+          node upstream.cjs apply
+          git config user.name github-actions
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git add -- upstream.json
+          git commit -m "Owner approved $MODE to $TARGET"
+          git push origin HEAD:main

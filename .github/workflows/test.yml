@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - alerts.patch
+      - upstream.json
+      - upstream.cjs
       - test-alerts.cjs
       - .github/workflows/test.yml
   workflow_dispatch:
@@ -15,10 +17,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - id: pin
+        run: node upstream.cjs pin
       - uses: actions/checkout@v4
         with:
           repository: jairaj26/swiggy-instamart-deals
-          ref: 93b81bd33692fa4eefbef9c0732c55136bfe3898
+          ref: ${{ steps.pin.outputs.current }}
           path: source
           persist-credentials: false
       - run: |
