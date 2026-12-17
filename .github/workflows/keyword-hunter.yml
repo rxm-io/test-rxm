@@ -1,0 +1,174 @@
+name: Swiggy Instamart Keyword Deal Hunter
+
+on:
+  schedule:
+    - cron: '1,31 4-18 * * *'
+    - cron: '31 3 * * *'
+  workflow_dispatch:
+    inputs:
+      skip_sync:
+        description: 'Skip top-of-hour wait sync (run immediately)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    name: Worker (${{ matrix.worker }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        worker: [fresh, grocery, treats, munchies, beverages, personal, lifestyle, household, clearance]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: jairaj26/swiggy-instamart-deals
+          ref: 93b81bd33692fa4eefbef9c0732c55136bfe3898
+          path: source
+          persist-credentials: false
+      - run: |
+          git -C source apply ../alerts.patch
+          mv source/swiggy-telegram-bot .
+      - uses: actions/checkout@v4
+        with:
+          repository: rxm-io/jairaj26-instamart-deals
+          ref: price-history
+          path: data/ledger
+          ssh-key: ${{ secrets.LEDGER_READ }}
+          persist-credentials: false
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: 'swiggy-telegram-bot/package-lock.json'
+
+      - name: Install Dependencies
+        working-directory: swiggy-telegram-bot
+        run: npm ci || npm install
+
+      - name: Restore Deal Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data/**/*.enc
+          key: deal-cache-${{ matrix.worker }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-${{ matrix.worker }}-${{ github.run_id }}-
+            deal-cache-${{ matrix.worker }}-
+
+      - run: node state.cjs open swiggy-telegram-bot/data
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+      - name: Run ${{ matrix.worker }} Deal Hunter
+        working-directory: swiggy-telegram-bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SWIGGY_STORE_ID: ${{ secrets.SWIGGY_STORE_ID }}
+          SWIGGY_PRIMARY_STORE_ID: ${{ secrets.SWIGGY_PRIMARY_STORE_ID }}
+          SWIGGY_SECONDARY_STORE_ID: ${{ secrets.SWIGGY_SECONDARY_STORE_ID }}
+          SWIGGY_COOKIE: ${{ secrets.SWIGGY_COOKIE }}
+          FRESH_MIN_DISCOUNT: ${{ secrets.FRESH_MIN_DISCOUNT || secrets.ESSENTIALS_MIN_DISCOUNT }}
+          GROCERY_MIN_DISCOUNT: ${{ secrets.GROCERY_MIN_DISCOUNT || secrets.ESSENTIALS_MIN_DISCOUNT }}
+          ESSENTIALS_MIN_DISCOUNT: ${{ secrets.ESSENTIALS_MIN_DISCOUNT }}
+          TREATS_MIN_DISCOUNT: ${{ secrets.TREATS_MIN_DISCOUNT }}
+          MUNCHIES_MIN_DISCOUNT: ${{ secrets.MUNCHIES_MIN_DISCOUNT || secrets.TREATS_MIN_DISCOUNT }}
+          LIFESTYLE_MIN_DISCOUNT: ${{ secrets.LIFESTYLE_MIN_DISCOUNT }}
+          BEVERAGES_MIN_DISCOUNT: ${{ secrets.BEVERAGES_MIN_DISCOUNT }}
+          PERSONAL_MIN_DISCOUNT: ${{ secrets.PERSONAL_MIN_DISCOUNT }}
+          HOUSEHOLD_MIN_DISCOUNT: ${{ secrets.HOUSEHOLD_MIN_DISCOUNT }}
+          CLEARANCE_MIN_DISCOUNT: ${{ secrets.CLEARANCE_MIN_DISCOUNT }}
+          BRAND_MIN_DISCOUNTS: ${{ secrets.BRAND_MIN_DISCOUNTS }}
+          USE_BROWSER: 'true'
+          HISTORY_REQUIRED: '1'
+          SKIP_SYNC: ${{ inputs.skip_sync }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          EXTRA_FLAGS=""
+          if [ "$SKIP_SYNC" = "true" ]; then
+            EXTRA_FLAGS="--skip-sync"
+          fi
+          echo "Executing Deal Hunter Worker: ${{ matrix.worker }}..."
+          node src/cron-runner.js ${{ matrix.worker }} $EXTRA_FLAGS
+
+      - id: seal
+        if: always()
+        run: node state.cjs seal swiggy-telegram-bot/data data/observations
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+      - name: Save Deal Cache
+        uses: actions/cache/save@v4
+        if: always() && steps.seal.outcome == 'success'
+        with:
+          path: swiggy-telegram-bot/data/**/*.enc
+          key: deal-cache-${{ matrix.worker }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.seal.outcome == 'success'
+        with:
+          name: prices-${{ github.run_attempt }}-${{ matrix.worker }}
+          path: data/observations/*.json.enc
+          retention-days: 1
+
+  history:
+    needs: hunt
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: jairaj26/swiggy-instamart-deals
+          ref: 93b81bd33692fa4eefbef9c0732c55136bfe3898
+          path: source
+          persist-credentials: false
+      - run: |
+          git -C source apply ../alerts.patch
+          mv source/swiggy-telegram-bot .
+      - uses: actions/checkout@v4
+        with:
+          repository: rxm-io/jairaj26-instamart-deals
+          ref: price-history
+          path: data/ledger
+          ssh-key: ${{ secrets.LEDGER_WRITE }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: prices-*
+          path: data/incoming
+      - run: node state.cjs open data/incoming
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+      - name: Merge prices from successful scans
+        run: |
+          mkdir -p data/observations
+          for attempt in $(seq 1 "$GITHUB_RUN_ATTEMPT"); do
+            for file in data/incoming/prices-"$attempt"-*/*.json; do
+              if [ -f "$file" ]; then cp "$file" data/observations/; fi
+            done
+          done
+          if ! compgen -G 'data/observations/*.json' >/dev/null; then exit 0; fi
+          git -C data/ledger config user.name github-actions
+          git -C data/ledger config user.email github-actions[bot]@users.noreply.github.com
+          for attempt in 1 2 3; do
+            git -C data/ledger fetch --depth=1 origin price-history
+            git -C data/ledger checkout --detach FETCH_HEAD
+            node swiggy-telegram-bot/src/history.js data/observations
+            git -C data/ledger add prices.jsonl
+            if git -C data/ledger diff --cached --quiet; then exit 0; fi
+            git -C data/ledger commit -m "Prices from run $GITHUB_RUN_ID"
+            if git -C data/ledger push origin HEAD:price-history; then exit 0; fi
+          done
+          exit 1

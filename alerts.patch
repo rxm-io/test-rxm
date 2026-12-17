@@ -1,0 +1,237 @@
+diff --git a/swiggy-telegram-bot/src/cron-runner.js b/swiggy-telegram-bot/src/cron-runner.js
+index ac0d205..5f0231d 100644
+--- a/swiggy-telegram-bot/src/cron-runner.js
++++ b/swiggy-telegram-bot/src/cron-runner.js
+@@ -139,6 +139,7 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
+   }
+ 
+   if (items.length > 0) {
++    require('./history').record(items, campaignKey);
+     const refreshCycle = campaignCfg.refreshCycle || 'daily';
+     const weeklyResetDay = campaignCfg.weeklyResetDay !== undefined ? campaignCfg.weeklyResetDay : 1;
+     const weeklyCategories = campaignCfg.weeklyCategories || config.weeklyCategories || ['Electronics and Appliances'];
+@@ -443,6 +444,7 @@ async function main() {
+         anyWorkerFailed = true;
+       } else {
+         console.log(`[NOICE] Scraped ${items.length} items.`);
++        require('./history').record(items, 'noice');
+         const alerts = findAlertWorthyDeals(items, noiceThreshold, 'noice', {
+           refreshCycle: cfg.refreshCycle || 'weekly',
+           weeklyResetDay: cfg.weeklyResetDay !== undefined ? cfg.weeklyResetDay : 1
+diff --git a/swiggy-telegram-bot/src/dealTracker.js b/swiggy-telegram-bot/src/dealTracker.js
+index a90d2c3..4a61763 100644
+--- a/swiggy-telegram-bot/src/dealTracker.js
++++ b/swiggy-telegram-bot/src/dealTracker.js
+@@ -459,6 +459,8 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
+         existingAlert.searchLink = item.searchLink;
+         existingAlert.productId = item.productId;
+         existingAlert.skuId = item.skuId;
++        existingAlert.history = item.history;
++        existingAlert.historyKey = item.historyKey;
+         existingAlert.parentProductId = item.parentProductId;
+         existingAlert.podId = item.podId;
+         existingAlert.pack = item.pack;
+diff --git a/swiggy-telegram-bot/src/history.js b/swiggy-telegram-bot/src/history.js
+new file mode 100644
+index 0000000..7f5520e
+--- /dev/null
++++ b/swiggy-telegram-bot/src/history.js
+@@ -0,0 +1,79 @@
++const fs = require('node:fs');
++const path = require('node:path');
++const file = path.resolve(__dirname, '../../data/ledger/prices.jsonl');
++const week = 7 * 86400;
++const now = () => Math.floor(Date.now() / 1000);
++
++function load() {
++  const rows = new Map();
++  for (const line of fs.readFileSync(file, 'utf8').trim().split('\n')) {
++    const [key, first, low, samples] = JSON.parse(line);
++    rows.set(key, { first, low, samples });
++  }
++  return rows;
++}
++
++function median(values) {
++  values.sort((a,b) => a-b);
++  const i = Math.floor(values.length/2);
++  return values.length % 2 ? values[i] : (values[i-1]+values[i])/2;
++}
++
++function compare(row, mrp, time) {
++  if (!row) return null;
++  const prices = row.samples.filter(([t]) => t >= time-week && t < time).map(([,p]) => p);
++  let usual = prices.length >= 3 ? median(prices) : null;
++  if (mrp && usual >= mrp * 0.98) {
++    const below = prices.filter(p => p < mrp * 0.9);
++    if (below.length >= Math.max(2, prices.length * 0.15)) usual = median(below);
++  }
++  return { usual, low: row.low, days: Math.floor((time-row.first)/86400) };
++}
++
++function record(items, campaign) {
++  if (!fs.existsSync(file) && !process.env.HISTORY_REQUIRED) return;
++  const rows = load();
++  const time = now();
++  const observations = [];
++  let matched = 0;
++  for (const item of items) {
++    const key = item.historyKey;
++    if (!key || !(item.price > 0) || !Number.isFinite(item.price)) continue;
++    item.history = compare(rows.get(key), item.mrp, time);
++    if (item.history) matched++;
++    observations.push([key, time, item.price]);
++  }
++  console.log('[History] Observed', observations.length, 'matched', matched);
++  if (!observations.length) return;
++  const folder = path.resolve(__dirname, '../../data/observations');
++  fs.mkdirSync(folder, { recursive: true });
++  fs.writeFileSync(path.join(folder, campaign+'.json'), JSON.stringify(observations));
++}
++
++function merge(folder) {
++  const rows = load();
++  const updates = new Map();
++  for (const name of fs.readdirSync(folder).sort()) {
++    for (const row of JSON.parse(fs.readFileSync(path.join(folder,name),'utf8'))) {
++      const [key,t,p] = row;
++      if (typeof key !== 'string' || !Number.isInteger(t) || !(p>0) || !Number.isFinite(p)) throw Error('Invalid observation');
++      if (!updates.has(key) || updates.get(key)[1] < t) updates.set(key,row);
++    }
++  }
++  for (const [key,t,p] of updates.values()) {
++    if (!rows.has(key)) rows.set(key,{first:t,low:p,samples:[]});
++    const row = rows.get(key);
++    row.low = Math.min(p,row.low);
++    row.first = Math.min(t,row.first);
++    if (!row.samples.some(([ts]) => ts===t)) row.samples.push([t,p]);
++  }
++  const cutoff = now()-week;
++  const lines = [];
++  for (const [key,row] of rows) {
++    lines.push(JSON.stringify([key,row.first,row.low,row.samples.filter(([t])=>t>=cutoff)]));
++  }
++  fs.writeFileSync(file,lines.join('\n')+'\n');
++  console.log('[History] Updated',updates.size,'unique SKUs. Total:',rows.size);
++}
++if (require.main === module) merge(process.argv[2]);
++module.exports = { record, compare };
+diff --git a/swiggy-telegram-bot/src/notifier.js b/swiggy-telegram-bot/src/notifier.js
+index 7836215..d3688a8 100644
+--- a/swiggy-telegram-bot/src/notifier.js
++++ b/swiggy-telegram-bot/src/notifier.js
+@@ -8,22 +8,28 @@ function escapeHtml(text) {
+     .replace(/"/g, '&quot;');
+ }
+ 
+-/**
+- * Compact deal format:
+- * Product Name
+- * MRP: ₹X | Price: ₹Y | Z% OFF
+- * Click here (direct search link)
+- */
+-function formatCompactItem(deal, index = null) {
+-  const directUrl = deal.itemLink || deal.searchLink || `https://www.swiggy.com/instamart/search?custom_back=true&query=${encodeURIComponent(deal.name)}`;
+-  const safeUrl = directUrl.replace(/"/g, '%22');
+-  const num = index !== null ? `${index}. ` : '• ';
++function money(n) {
++  return '₹' + n.toLocaleString('en-US', { maximumFractionDigits: 2 });
++}
+ 
+-  return (
+-`${num}<b>${escapeHtml(deal.name)}</b>
+-MRP: ₹${deal.mrp} | Price: ₹${deal.price} | <b>${deal.discount}% OFF</b>
+-<a href="${safeUrl}">Click here</a>`
+-  );
++function formatCompactItem(deal) {
++  const {price, mrp, history:h} = deal;
++  const url = deal.itemLink || deal.searchLink || 'https://www.swiggy.com/instamart/search?query=' + encodeURIComponent(deal.name);
++  const drop = (h?.usual > price || h?.low > price || deal.prevPrice > price);
++  const lines = ['<b>🔥 Instamart  ·  ' + (drop ? 'Price drop' : 'Deal') + '</b>', '', '<b>'+escapeHtml(deal.name)+'</b>'];
++  if (deal.pack) lines.push(escapeHtml(deal.pack));
++  let tag = '💰 <b>'+money(price)+'</b>';
++  if (mrp > price) tag += '   <s>'+money(mrp)+'</s>   '+Math.round(100*(1-price/mrp))+'% off MRP';
++  lines.push('', tag);
++  if (h?.usual > price) {
++    lines.push('📉 Usual price (7 days) '+money(h.usual)+'  ·  <b>'+Math.round(100*(1-price/h.usual))+'% lower</b>');
++    lines.push('💸 You save '+money(h.usual-price)+' vs usual');
++  } else if (h?.usual) lines.push('Usual price (7 days) '+money(h.usual));
++  if (h?.low && h.days >= 3 && price < h.low) lines.push('📉 New recorded low  ·  Previous low '+money(h.low));
++  else if (h?.low && price > h.low*1.03) lines.push('ℹ️ It was '+money(h.low)+' earlier. You may want to wait.');
++  else if (h?.low) lines.push('Previous low '+money(h.low));
++  lines.push('', '👉 <a href="'+escapeHtml(url)+'">Open on Instamart</a>');
++  return lines.join('\n');
+ }
+ 
+ function formatDealMessage(deal) {
+@@ -45,51 +51,14 @@ async function sendDealAlert(bot, chatId, deal) {
+   }
+ }
+ 
+-/**
+- * Clubs deals together into consolidated messages (one message per worker),
+- * chunking only if character length exceeds Telegram's 4096 character limit.
+- */
+-async function sendBatchAlerts(bot, chatId, deals, options = {}) {
+-  if (!deals || !deals.length) return;
+-  console.log(`[Notifier] Sending ${deals.length} deals in consolidated message(s) to chat ${chatId}…`);
+-
+-  const timeTag = options.timeString ? ` • ${options.timeString}` : '';
+-  const headerTag = options.workerInfo
+-    ? `<b>[${options.workerInfo} • ${deals.length} Found${timeTag}]</b>\n\n`
+-    : `<b>[Instamart Deals • ${deals.length} Found${timeTag}]</b>\n\n`;
+-
+-  const messages = [];
+-  let currentMsg = headerTag;
+-
+-  for (let i = 0; i < deals.length; i++) {
+-    const itemText = formatCompactItem(deals[i], i + 1) + '\n\n';
+-
+-    // Leave a safe margin below Telegram's 4096 character limit
+-    if ((currentMsg + itemText).length > 3800) {
+-      messages.push(currentMsg.trim());
+-      currentMsg = itemText;
+-    } else {
+-      currentMsg += itemText;
+-    }
+-  }
+-
+-  if (currentMsg.trim()) {
+-    messages.push(currentMsg.trim());
+-  }
+-
+-  for (let i = 0; i < messages.length; i++) {
+-    try {
+-      await bot.sendMessage(chatId, messages[i], {
+-        parse_mode: 'HTML',
+-        disable_web_page_preview: true
+-      });
+-    } catch (err) {
+-      console.error('[Notifier] Failed to send batch message:', err.message);
+-    }
+-    if (i < messages.length - 1) {
+-      await sleep(1000);
+-    }
++async function sendBatchAlerts(bot, chatId, deals) {
++  let failed = 0;
++  for (const deal of deals) {
++    if (!(await sendDealAlert(bot, chatId, deal))) failed++;
++    if (deal !== deals.at(-1)) await sleep(1200);
+   }
++  console.log('[Notifier] Telegram accepted', deals.length-failed, 'of', deals.length);
++  if (failed) throw Error('Telegram rejected '+failed+' alerts');
+ }
+ 
+ module.exports = {
+diff --git a/swiggy-telegram-bot/src/swiggyApi.js b/swiggy-telegram-bot/src/swiggyApi.js
+index e2de382..800cac4 100644
+--- a/swiggy-telegram-bot/src/swiggyApi.js
++++ b/swiggy-telegram-bot/src/swiggyApi.js
+@@ -115,6 +115,7 @@ function parseItemsFromData(data) {
+ 
+     items.push({
+       skuId,
++      historyKey: rawSku ? String(v.spinId || v.skuId) : null,
+       productId: candidateId,
+       name,
+       parentProductId,
