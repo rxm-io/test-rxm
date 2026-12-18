@@ -24,3 +24,36 @@ assert.equal(c.plan('fresh',5100).until,6000);
 assert.deepEqual(c.plan('fresh',5100).targets.map(x=>x.target),['b']);
 assert.match(fs.readFileSync(path.join(ledger,'missing.tsv'),'utf8'),/a\t1970/);
 console.log('Coverage tests passed');
+
+// Exercise the actual browser batch with synthetic responses, without network access.
+const vm=require('node:vm');
+const code=fs.readFileSync(path.join(__dirname,'swiggy-telegram-bot/src/swiggyApi.js'),'utf8');
+const body=code.slice(code.indexOf("if (m === 'aisles') {"),code.indexOf("if (m === 'keywords') {",code.indexOf("if (m === 'aisles') {")));
+async function simulate(sequence,after){
+  const calls=[],wait=[];
+  const r=await vm.runInNewContext('(async()=>{'+body+'})()',{
+    m:'aisles',window:{},baseOrigin:'',sid:'',pid:'',secid:'',makeHeaders:()=>({}),
+    AbortSignal:{timeout:()=>null},pSleep:async ms=>wait.push(ms),
+    opt:{subcategories:[1,2,3,4].map(id=>({id})),searchKeywords:['normal'],targets:[{query:'optional',target:'T'}]},
+    fetch:async (url,args)=>{
+      const b=JSON.parse(args.body);
+      calls.push(b.query||b.filterId);
+      return {status:sequence.shift()||200,headers:{get:()=>after},json:async()=>({data:{}})};
+    }
+  });
+  return {calls,wait,stats:r.stats};
+}
+(async()=>{
+  const normal=await simulate([]);
+  assert.deepEqual(normal.calls,[1,2,3,4,'normal','optional']);
+  const throttled=await simulate([429,429,429,200],'5');
+  assert.equal(throttled.stats.pages,5);
+  assert.equal(throttled.stats.limits,3);
+  assert(!throttled.calls.includes('optional'));
+  assert(throttled.wait.filter(n=>n===5000).length>=3);
+  const stop=await simulate([429],'90');
+  assert.equal(stop.calls.length,1);
+  assert(stop.stats.partial);
+  assert.equal((await simulate([403])).calls.length,1);
+  console.log('Scan order and backoff tests passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -23,7 +23,7 @@ index 0000000..dd6ae38
 +module.exports = { excluded, qualifies };
 diff --git a/swiggy-telegram-bot/src/coverage.js b/swiggy-telegram-bot/src/coverage.js
 new file mode 100644
-index 0000000..382a559
+index 0000000..26da7c1
 --- /dev/null
 +++ b/swiggy-telegram-bot/src/coverage.js
 @@ -0,0 +1,65 @@
@@ -417,7 +417,7 @@ index 7836215..c9e7357 100644
  
  module.exports = {
 diff --git a/swiggy-telegram-bot/src/swiggyApi.js b/swiggy-telegram-bot/src/swiggyApi.js
-index e2de382..abbd380 100644
+index e2de382..22cf22c 100644
 --- a/swiggy-telegram-bot/src/swiggyApi.js
 +++ b/swiggy-telegram-bot/src/swiggyApi.js
 @@ -115,6 +115,8 @@ function parseItemsFromData(data) {
@@ -460,11 +460,11 @@ index e2de382..abbd380 100644
 +              const header = res.headers.get('retry-after');
 +              const retry = Number(header) || Math.max(0,(Date.parse(header)-Date.now())/1000);
 +              stats.limits=(stats.limits||0)+Number(status===429);
-+              const delay=Math.max(retry||0, status===403?1800:10);
-+              if(status===403 || delay>30 || stats.limits>=3){
++              const delay=Math.max(retry||0, status===403?1800:0);
++              if(status===403 || delay>30){
 +                stats.blocked=true;
 +                stats.until=Math.ceil(Date.now()/1000)+delay;
-+              } else await pSleep(delay*1000);
++              } else if(delay>0) await pSleep(delay*1000);
 +              const code = 'api'+status;
 +              stats.statuses[code] = (stats.statuses[code] || 0) + 1;
 +              return {ok:false, status, json:null};
@@ -549,12 +549,11 @@ index e2de382..abbd380 100644
                  threshold: kwThreshold,
                  minDiscount: kwThreshold
                }
-@@ -557,7 +559,36 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -557,7 +559,37 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
            false
          );
  
 -        return { rawPages: [...subPages, ...kwPages], stats, origin: baseOrigin };
-+        const checks=await search(opt.targets||[]);
 +        const subPages = await runBatchWithRetry(
 +          opt.subcategories || [],
 +          (item) => ({
@@ -583,11 +582,13 @@ index e2de382..abbd380 100644
 +        stats.expected=(opt.subcategories||[]).length+(opt.searchKeywords||[]).length;
 +        stats.pages=subPages.length+kwPages.length;
 +        stats.partial=!!stats.blocked || stats.pages<stats.expected;
++        // Keep optional rechecks out of the regular scan budget during throttling.
++        const checks=stats.partial || stats.limits || expired() ? [] : await search(opt.targets||[]);
 +        return { rawPages: [...subPages, ...kwPages, ...checks], stats, origin: baseOrigin };
        }
  
        if (m === 'keywords') {
-@@ -653,6 +684,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -653,6 +685,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
        return { rawPages: [] };
      }, mode, sid, pid, secid, {
        noiceCollections: NOICE_SUB_COLLECTIONS,
@@ -595,7 +596,7 @@ index e2de382..abbd380 100644
        categoryObj: options.categoryObj,
        keywordItems: options.keywordItems,
        subcategories: options.subcategories,
-@@ -665,6 +697,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -665,6 +698,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
        if (!data?.stats) return;
        const statuses = data.stats.statuses || {};
        const hasNon200 = Object.keys(statuses).some((k) => k !== '200');
@@ -603,7 +604,7 @@ index e2de382..abbd380 100644
        if ((data.rawPages || []).length === 0 || hasNon200 || data.stats.empty200 > 0) {
          console.warn(
            `[SwiggyAPI] ${label} (${options.campaignName || mode}) | Origin: ${data.origin} | Pages: ${(data.rawPages || []).length} | Statuses: ${JSON.stringify(statuses)}` +
-@@ -677,7 +710,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -677,7 +711,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
      let scrapedData = await evaluateScrape();
      logBrowserStats(scrapedData, 'Browser scrape');
  
@@ -612,7 +613,7 @@ index e2de382..abbd380 100644
        console.warn(`[SwiggyAPI] 0 pages scraped for ${options.campaignName || mode}; refreshing session and retrying once...`);
        await sleep(4000);
        await page.goto('https://instamart.in', { waitUntil: 'domcontentloaded', timeout: 35000 }).catch((e) => {
-@@ -688,11 +721,19 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -688,11 +722,19 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
        logBrowserStats(scrapedData, 'Browser recovery scrape');
      }
  
@@ -632,7 +633,7 @@ index e2de382..abbd380 100644
          if (meta.category) item.category = meta.category;
          if (meta.subCategory) item.subCategory = meta.subCategory;
          if (!item.category && meta.dealType) item.category = meta.dealType;
-@@ -1067,6 +1108,7 @@ async function fetchEssentialAisleDeals(storeConfig, options = {}) {
+@@ -1067,6 +1109,7 @@ async function fetchEssentialAisleDeals(storeConfig, options = {}) {
      try {
        console.log(`[SwiggyAPI] Scraping ${subcategories.length} aisles & ${searchKeywords.length} keywords for ${campaignName} via Browser...`);
        return await scrapeWithBrowser('aisles', storeConfig, {
