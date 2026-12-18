@@ -42,12 +42,17 @@ async function deliver(deals,state,request,save,pause=sleep,now=Date.now()) {
     const prior=row.sent;
     const price=cents(d.price);
     const cooldown=(d.cooldown || 3)*day;
-    if(prior && (price===cents(prior.price) ||
-       (now-prior.time<cooldown && price>cents(prior.price)))){
+    const high=d.history?.rebound;
+    const returned=Boolean(prior && high && high.time>prior.time && high.time<now &&
+      cents(high.price)>cents(prior.price) && price*100<=cents(high.price)*70);
+    // A high observed before the last receipt cannot rearm a repeat.
+    if(!returned && (d.requiresReturn ||
+       (prior && (price===cents(prior.price) ||
+       (now-prior.time<cooldown && price>cents(prior.price)))))){
       skipped++;continue;
     }
     if(sent+failed) await pause(1200);
-    const ok=await send(formatDealMessage({...d,prevPrice:prior?.price}),request,pause);
+    const ok=await send(formatDealMessage({...d,returned,prevPrice:prior?.price}),request,pause);
     if(ok) {
       row.sent={price:d.price,time:now};
       delete row.failed;

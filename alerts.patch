@@ -1,9 +1,9 @@
 diff --git a/swiggy-telegram-bot/src/alertPolicy.js b/swiggy-telegram-bot/src/alertPolicy.js
 new file mode 100644
-index 0000000..17fafb7
+index 0000000..dd6ae38
 --- /dev/null
 +++ b/swiggy-telegram-bot/src/alertPolicy.js
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,17 @@
 +const seasonal = /christm[aá]s|christmas|chrismas|christmass|xmas|क्रिसमस|क्रिस्मस|बड़ादिन|বড়দিন|ক্রিসমাস|🎄|🎅|🤶|🧑‍🎄|☃|⛄|santaclaus|secretsanta|santahat|santacap|santasuit|santacostume|santatopi|reindeer|jinglebells?|adventcalendar|yuletide|yuletree|nativityset|nativityscene|festivewreath|treetopper|snowman|gingerbreadhouse|christmastree|mistletoe|candycane|plumcake|holidayornament|xmastree|सांता|सैंटा/u;
 +function excluded(item) {
 +  return ['name','brand','category','subCategory','superCategory','pack','searchQuery','originalCategory','originalSubCategory'].some(field => {
@@ -13,9 +13,10 @@ index 0000000..17fafb7
 +  });
 +}
 +
-+function qualifies(item, threshold) {
++function qualifies(item, threshold, allowReturn = false) {
 +  if (excluded(item) || !Number.isFinite(item.price) || item.price <= 0) return false;
 +  const usual = item.history?.usual;
++  if (allowReturn && item.history?.rebound && item.price*100 <= item.history.rebound.price*70) return true;
 +  if (usual > 0 && item.price >= usual) return false;
 +  return item.discount >= threshold || (usual > 0 && item.price <= usual * 0.70);
 +}
@@ -52,7 +53,7 @@ index ac0d205..664cc99 100644
            refreshCycle: cfg.refreshCycle || 'weekly',
            weeklyResetDay: cfg.weeklyResetDay !== undefined ? cfg.weeklyResetDay : 1
 diff --git a/swiggy-telegram-bot/src/dealTracker.js b/swiggy-telegram-bot/src/dealTracker.js
-index a90d2c3..9ccfcfc 100644
+index a90d2c3..d0c5dcd 100644
 --- a/swiggy-telegram-bot/src/dealTracker.js
 +++ b/swiggy-telegram-bot/src/dealTracker.js
 @@ -423,7 +423,7 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
@@ -60,11 +61,11 @@ index a90d2c3..9ccfcfc 100644
  
      // Layer 1: Worker / General Minimum Discount Threshold
 -    if (item.discount < threshold) {
-+    if (!require('./alertPolicy').qualifies(item, threshold)) {
++    if (!require('./alertPolicy').qualifies(item, threshold, process.env.COLLECT_ALERTS === '1')) {
        continue;
      }
  
-@@ -441,6 +441,14 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
+@@ -441,6 +441,15 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
        continue; // Discard: passes discount threshold, but price exceeds brand price cap
      }
  
@@ -72,14 +73,15 @@ index a90d2c3..9ccfcfc 100644
 +      const old = cache.items[getCanonicalItemKey(item)];
 +      const previous = old && old.skuId === item.skuId && old.lastAlertedTimestamp
 +        ? {price: old.lastAlertedPrice, time: old.lastAlertedTimestamp} : null;
-+      alertList.push({...item, previous, cooldown: isStaticCooldownCandidate(item) ? 30 :
++      const requiresReturn = !require('./alertPolicy').qualifies(item, threshold);
++      alertList.push({...item, previous, requiresReturn, cooldown: isStaticCooldownCandidate(item) ? 30 :
 +        (refreshCycle === 'weekly' || weeklyCategories.includes(item.category) ? 7 : 3)});
 +      continue;
 +    }
      totalMetCriteria++;
  
      const itemKey = getCanonicalItemKey(item);
-@@ -459,6 +467,8 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
+@@ -459,6 +468,8 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
          existingAlert.searchLink = item.searchLink;
          existingAlert.productId = item.productId;
          existingAlert.skuId = item.skuId;
@@ -88,7 +90,7 @@ index a90d2c3..9ccfcfc 100644
          existingAlert.parentProductId = item.parentProductId;
          existingAlert.podId = item.podId;
          existingAlert.pack = item.pack;
-@@ -602,6 +612,12 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
+@@ -602,6 +613,12 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
      }
    }
  
@@ -103,10 +105,10 @@ index a90d2c3..9ccfcfc 100644
  
 diff --git a/swiggy-telegram-bot/src/history.js b/swiggy-telegram-bot/src/history.js
 new file mode 100644
-index 0000000..db0fb7e
+index 0000000..8ef00f4
 --- /dev/null
 +++ b/swiggy-telegram-bot/src/history.js
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,86 @@
 +const fs = require('node:fs');
 +const path = require('node:path');
 +const file = path.resolve(__dirname, '../../data/ledger/prices.jsonl');
@@ -128,7 +130,7 @@ index 0000000..db0fb7e
 +  return values.length % 2 ? values[i] : (values[i-1]+values[i])/2;
 +}
 +
-+function compare(row, mrp, time) {
++function compare(row, mrp, time, current) {
 +  if (!row) return null;
 +  const prices = row.samples.filter(([t]) => t >= time-week && t < time).map(([,p]) => p);
 +  let usual = prices.length >= 3 ? median(prices) : null;
@@ -136,7 +138,13 @@ index 0000000..db0fb7e
 +    const below = prices.filter(p => p < mrp * 0.9);
 +    if (below.length >= Math.max(2, prices.length * 0.15)) usual = median(below);
 +  }
-+  return { usual, low: row.low, days: Math.floor((time-row.first)/86400) };
++  // Keep the most recent higher observation, including scans with no alert.
++  let rebound = null;
++  for (const [t,p] of row.samples) {
++    if (t < time-week || t >= time || !(current > 0) || current*100 > p*70) continue;
++    if (!rebound || t*1000 > rebound.time) rebound = {time:t*1000, price:p};
++  }
++  return { usual, low: row.low, rebound, days: Math.floor((time-row.first)/86400) };
 +}
 +
 +function record(items, campaign) {
@@ -148,7 +156,7 @@ index 0000000..db0fb7e
 +  for (const item of items) {
 +    const key = item.historyKey;
 +    if (!key || !(item.price > 0) || !Number.isFinite(item.price)) continue;
-+    item.history = compare(rows.get(key), item.mrp, time);
++    item.history = compare(rows.get(key), item.mrp, time, item.price);
 +    if (item.history) matched++;
 +    observations.push([key, time, item.price]);
 +  }
@@ -188,10 +196,10 @@ index 0000000..db0fb7e
 +if (require.main === module) merge(process.argv[2]);
 +module.exports = { record, compare };
 diff --git a/swiggy-telegram-bot/src/notifier.js b/swiggy-telegram-bot/src/notifier.js
-index 7836215..a0a8350 100644
+index 7836215..c9e7357 100644
 --- a/swiggy-telegram-bot/src/notifier.js
 +++ b/swiggy-telegram-bot/src/notifier.js
-@@ -8,22 +8,29 @@ function escapeHtml(text) {
+@@ -8,22 +8,30 @@ function escapeHtml(text) {
      .replace(/"/g, '&quot;');
  }
  
@@ -217,8 +225,8 @@ index 7836215..a0a8350 100644
 +function formatCompactItem(deal) {
 +  const {price, mrp, history:h} = deal;
 +  const url = deal.itemLink || deal.searchLink || 'https://www.swiggy.com/instamart/search?query=' + encodeURIComponent(deal.name);
-+  const drop = (h?.usual > price || h?.low > price || deal.prevPrice > price);
-+  const lines = ['<b>🔥 Instamart  ·  ' + (drop ? 'Price drop' : 'Deal') + '</b>', '', '<b>'+escapeHtml(deal.name)+'</b>'];
++  const drop = deal.returned || (h?.usual > price || h?.low > price || deal.prevPrice > price);
++  const lines = ['<b>🔥 Instamart  ·  ' + (deal.returned ? 'Deal back' : drop ? 'Price drop' : 'Deal') + '</b>', '', '<b>'+escapeHtml(deal.name)+'</b>'];
 +  if (deal.pack) lines.push(escapeHtml(deal.pack));
 +  let tag = '💰 <b>'+money(price)+'</b>';
 +  if (mrp > price) tag += '   <s>'+money(mrp)+'</s>   '+Math.round(100*(1-price/mrp))+'% off MRP';
@@ -227,16 +235,17 @@ index 7836215..a0a8350 100644
 +    lines.push('📉 Usual price (7 days) '+money(h.usual)+'  ·  <b>'+Math.round(100*(1-price/h.usual))+'% lower</b>');
 +    lines.push('💸 You save '+money(h.usual-price)+' vs usual');
 +  }
-+  const showLow = h?.low && money(h.low) !== money(price) && (!h.usual || money(h.low) !== money(h.usual));
-+  if (showLow && h.days >= 3 && price < h.low) lines.push('📉 New recorded low  ·  Previous low '+money(h.low));
-+  else if (showLow && price > h.low*1.03) lines.push('ℹ️ It was '+money(h.low)+' earlier. You may want to wait.');
-+  else if (showLow) lines.push('Previous low '+money(h.low));
++  if (h?.low > 0) {
++    if (money(price) === money(h.low)) lines.push('🏆 Matched previous low '+money(h.low));
++    else if (price < h.low) lines.push('📉 New recorded low  ·  Previous low '+money(h.low));
++    else lines.push('ℹ️ Previous low '+money(h.low)+(price > h.low*1.03 ? '  ·  You may want to wait.' : ''));
++  }
 +  lines.push('', '👉 <a href="'+escapeHtml(url)+'">Open on Instamart</a>');
 +  return lines.join('\n');
  }
  
  function formatDealMessage(deal) {
-@@ -31,6 +38,7 @@ function formatDealMessage(deal) {
+@@ -31,6 +39,7 @@ function formatDealMessage(deal) {
  }
  
  async function sendDealAlert(bot, chatId, deal) {
@@ -244,7 +253,7 @@ index 7836215..a0a8350 100644
    const text = formatCompactItem(deal);
  
    try {
-@@ -45,51 +53,14 @@ async function sendDealAlert(bot, chatId, deal) {
+@@ -45,51 +54,14 @@ async function sendDealAlert(bot, chatId, deal) {
    }
  }
  

@@ -6,7 +6,30 @@ const b={...a,name:'Pan',historyKey:'S2'};
 const ok={ok:true,result:{message_id:1}};
 const noop=()=>{};
 async function test(){
-  assert.equal((formatDealMessage(a).match(/₹50(?!\d)/g)||[]).length,1);
+  assert.match(formatDealMessage(a),/Matched previous low ₹50/);
+  const {compare}=require('./swiggy-telegram-bot/src/history');
+  const {qualifies}=require('./swiggy-telegram-bot/src/alertPolicy');
+  async function scenario(prices, expected) {
+    const samples=[], receipts={}, actual=[];
+    for(const [i,price] of prices.entries()){
+      const time=1800000000+i*1800;
+      const history=compare({samples,first:time-86400,low:Math.min(110,...samples.map(r=>r[1]))},110,time,price);
+      const item={...a,historyKey:'paneer',name:'Noice paneer',pack:'200 g',price,mrp:110,
+        discount:Math.round(100*(1-price/110)),history};
+      item.requiresReturn=!qualifies(item,60);
+      if(qualifies(item,60,true)) await deliver([item,item],receipts,text=>{
+        actual.push(price);
+        if(price===history.low) assert.match(text,/Matched previous low/);
+        return ok;
+      },noop,noop,time*1000);
+      samples.push([time,price]);
+    }
+    assert.deepEqual(actual,expected);
+  }
+  await scenario([110,110,110,50,50,50,110,110,40,40,40,110,40,40],[50,40,40]);
+  await scenario([110,110,110,40,40,40,40,41,40,110,40,40],[40,40]);
+  await scenario([110,110,110,50,40,40,40],[50,40]);
+  await scenario([110,110,110,40,40,40,40,40,40],[40]);
   assert.notEqual(key(a),key({...a,pack:'500 g'}));
   assert.equal(key(a),key({...a,pack:'500g × 3'}));
   const state={};
