@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - alerts.patch
+      - delivery.cjs
+      - test-delivery.cjs
       - upstream.json
       - upstream.cjs
       - test-alerts.cjs
@@ -29,3 +31,5 @@ jobs:
           git -C source apply ../alerts.patch
           cp test-alerts.cjs source/
           node source/test-alerts.cjs
+          cp delivery.cjs test-delivery.cjs source/
+          node source/test-delivery.cjs

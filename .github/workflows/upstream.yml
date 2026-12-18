@@ -70,6 +70,8 @@ jobs:
           node -e "const c=require('./swiggy-telegram-bot/config.json').campaigns; for(const k of 'fresh grocery treats munchies beverages personalCare lifestyle household clearance'.split(' ')) if(!Array.isArray(c[k]?.subcategories)) throw Error('Missing category '+k)"
           cp ../test-alerts.cjs .
           node test-alerts.cjs
+          cp ../delivery.cjs ../test-delivery.cjs .
+          node test-delivery.cjs
   notify:
     needs: [inspect, compatibility]
     if: always() && !cancelled() && needs.inspect.result == 'success' && (inputs.mode == 'preview' || (needs.inspect.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.mode == 'check')))

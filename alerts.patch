@@ -21,7 +21,7 @@ index 0000000..17fafb7
 +}
 +module.exports = { excluded, qualifies };
 diff --git a/swiggy-telegram-bot/src/cron-runner.js b/swiggy-telegram-bot/src/cron-runner.js
-index ac0d205..5f0231d 100644
+index ac0d205..664cc99 100644
 --- a/swiggy-telegram-bot/src/cron-runner.js
 +++ b/swiggy-telegram-bot/src/cron-runner.js
 @@ -139,6 +139,7 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
@@ -32,7 +32,18 @@ index ac0d205..5f0231d 100644
      const refreshCycle = campaignCfg.refreshCycle || 'daily';
      const weeklyResetDay = campaignCfg.weeklyResetDay !== undefined ? campaignCfg.weeklyResetDay : 1;
      const weeklyCategories = campaignCfg.weeklyCategories || config.weeklyCategories || ['Electronics and Appliances'];
-@@ -443,6 +444,7 @@ async function main() {
+@@ -175,7 +176,9 @@ async function main() {
+   await syncToHourMark(skipSync);
+ 
+   let bot = null;
+-  if (token && token !== 'your_bot_token_here') {
++  if (process.env.COLLECT_ALERTS === '1') {
++    console.log('[CronRunner] Telegram delivery handled after all workers');
++  } else if (token && token !== 'your_bot_token_here') {
+     bot = new TelegramBot(token, { polling: false });
+   } else {
+     console.warn('[CronRunner] No TELEGRAM_BOT_TOKEN configured. Will scrape and cache without sending Telegram alerts.');
+@@ -443,6 +446,7 @@ async function main() {
          anyWorkerFailed = true;
        } else {
          console.log(`[NOICE] Scraped ${items.length} items.`);
@@ -41,7 +52,7 @@ index ac0d205..5f0231d 100644
            refreshCycle: cfg.refreshCycle || 'weekly',
            weeklyResetDay: cfg.weeklyResetDay !== undefined ? cfg.weeklyResetDay : 1
 diff --git a/swiggy-telegram-bot/src/dealTracker.js b/swiggy-telegram-bot/src/dealTracker.js
-index a90d2c3..81f3949 100644
+index a90d2c3..9ccfcfc 100644
 --- a/swiggy-telegram-bot/src/dealTracker.js
 +++ b/swiggy-telegram-bot/src/dealTracker.js
 @@ -423,7 +423,7 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
@@ -53,7 +64,22 @@ index a90d2c3..81f3949 100644
        continue;
      }
  
-@@ -459,6 +459,8 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
+@@ -441,6 +441,14 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
+       continue; // Discard: passes discount threshold, but price exceeds brand price cap
+     }
+ 
++    if (process.env.COLLECT_ALERTS === '1') {
++      const old = cache.items[getCanonicalItemKey(item)];
++      const previous = old && old.skuId === item.skuId && old.lastAlertedTimestamp
++        ? {price: old.lastAlertedPrice, time: old.lastAlertedTimestamp} : null;
++      alertList.push({...item, previous, cooldown: isStaticCooldownCandidate(item) ? 30 :
++        (refreshCycle === 'weekly' || weeklyCategories.includes(item.category) ? 7 : 3)});
++      continue;
++    }
+     totalMetCriteria++;
+ 
+     const itemKey = getCanonicalItemKey(item);
+@@ -459,6 +467,8 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
          existingAlert.searchLink = item.searchLink;
          existingAlert.productId = item.productId;
          existingAlert.skuId = item.skuId;
@@ -62,12 +88,25 @@ index a90d2c3..81f3949 100644
          existingAlert.parentProductId = item.parentProductId;
          existingAlert.podId = item.podId;
          existingAlert.pack = item.pack;
+@@ -602,6 +612,12 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default',
+     }
+   }
+ 
++  if (process.env.COLLECT_ALERTS === '1') {
++    const folder = path.resolve(__dirname, '../../data/observations');
++    fs.mkdirSync(folder, {recursive:true});
++    fs.writeFileSync(path.join(folder, campaignKey+'.alerts.json'), JSON.stringify(alertList));
++    return alertList;
++  }
+   // Sort deals descending by discount percentage (highest discount first)
+   alertList.sort((a, b) => b.discount - a.discount);
+ 
 diff --git a/swiggy-telegram-bot/src/history.js b/swiggy-telegram-bot/src/history.js
 new file mode 100644
-index 0000000..7f5520e
+index 0000000..db0fb7e
 --- /dev/null
 +++ b/swiggy-telegram-bot/src/history.js
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,80 @@
 +const fs = require('node:fs');
 +const path = require('node:path');
 +const file = path.resolve(__dirname, '../../data/ledger/prices.jsonl');
@@ -124,6 +163,7 @@ index 0000000..7f5520e
 +  const rows = load();
 +  const updates = new Map();
 +  for (const name of fs.readdirSync(folder).sort()) {
++    if (name.endsWith('.alerts.json')) continue;
 +    for (const row of JSON.parse(fs.readFileSync(path.join(folder,name),'utf8'))) {
 +      const [key,t,p] = row;
 +      if (typeof key !== 'string' || !Number.isInteger(t) || !(p>0) || !Number.isFinite(p)) throw Error('Invalid observation');
@@ -148,10 +188,10 @@ index 0000000..7f5520e
 +if (require.main === module) merge(process.argv[2]);
 +module.exports = { record, compare };
 diff --git a/swiggy-telegram-bot/src/notifier.js b/swiggy-telegram-bot/src/notifier.js
-index 7836215..e88fd94 100644
+index 7836215..a0a8350 100644
 --- a/swiggy-telegram-bot/src/notifier.js
 +++ b/swiggy-telegram-bot/src/notifier.js
-@@ -8,22 +8,28 @@ function escapeHtml(text) {
+@@ -8,22 +8,29 @@ function escapeHtml(text) {
      .replace(/"/g, '&quot;');
  }
  
@@ -183,19 +223,20 @@ index 7836215..e88fd94 100644
 +  let tag = '💰 <b>'+money(price)+'</b>';
 +  if (mrp > price) tag += '   <s>'+money(mrp)+'</s>   '+Math.round(100*(1-price/mrp))+'% off MRP';
 +  lines.push('', tag);
-+  if (h?.usual > price) {
++  if (h?.usual > price && money(h.usual) !== money(price)) {
 +    lines.push('📉 Usual price (7 days) '+money(h.usual)+'  ·  <b>'+Math.round(100*(1-price/h.usual))+'% lower</b>');
 +    lines.push('💸 You save '+money(h.usual-price)+' vs usual');
-+  } else if (h?.usual) lines.push('Usual price (7 days) '+money(h.usual));
-+  if (h?.low && h.days >= 3 && price < h.low) lines.push('📉 New recorded low  ·  Previous low '+money(h.low));
-+  else if (h?.low && price > h.low*1.03) lines.push('ℹ️ It was '+money(h.low)+' earlier. You may want to wait.');
-+  else if (h?.low) lines.push('Previous low '+money(h.low));
++  }
++  const showLow = h?.low && money(h.low) !== money(price) && (!h.usual || money(h.low) !== money(h.usual));
++  if (showLow && h.days >= 3 && price < h.low) lines.push('📉 New recorded low  ·  Previous low '+money(h.low));
++  else if (showLow && price > h.low*1.03) lines.push('ℹ️ It was '+money(h.low)+' earlier. You may want to wait.');
++  else if (showLow) lines.push('Previous low '+money(h.low));
 +  lines.push('', '👉 <a href="'+escapeHtml(url)+'">Open on Instamart</a>');
 +  return lines.join('\n');
  }
  
  function formatDealMessage(deal) {
-@@ -31,6 +37,7 @@ function formatDealMessage(deal) {
+@@ -31,6 +38,7 @@ function formatDealMessage(deal) {
  }
  
  async function sendDealAlert(bot, chatId, deal) {
@@ -203,7 +244,7 @@ index 7836215..e88fd94 100644
    const text = formatCompactItem(deal);
  
    try {
-@@ -45,51 +52,14 @@ async function sendDealAlert(bot, chatId, deal) {
+@@ -45,51 +53,14 @@ async function sendDealAlert(bot, chatId, deal) {
    }
  }
  
@@ -263,7 +304,7 @@ index 7836215..e88fd94 100644
  
  module.exports = {
 diff --git a/swiggy-telegram-bot/src/swiggyApi.js b/swiggy-telegram-bot/src/swiggyApi.js
-index e2de382..34b4ca9 100644
+index e2de382..7227a3b 100644
 --- a/swiggy-telegram-bot/src/swiggyApi.js
 +++ b/swiggy-telegram-bot/src/swiggyApi.js
 @@ -115,6 +115,8 @@ function parseItemsFromData(data) {
@@ -275,3 +316,15 @@ index e2de382..34b4ca9 100644
        productId: candidateId,
        name,
        parentProductId,
+@@ -427,6 +429,11 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+             const key = String(res.status);
+             stats.statuses[key] = (stats.statuses[key] || 0) + 1;
+             const json = await res.json().catch(() => null);
++            if ([403,429].includes(Number(json?.statusCode))) {
++              const code = 'api'+json.statusCode;
++              stats.statuses[code] = (stats.statuses[code] || 0) + 1;
++              return {ok:false, status:Number(json.statusCode), json:null};
++            }
+             if (res.status === 200 && json?.data) {
+               return { ok: true, status: res.status, json };
+             }
