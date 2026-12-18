@@ -304,7 +304,7 @@ index 7836215..a0a8350 100644
  
  module.exports = {
 diff --git a/swiggy-telegram-bot/src/swiggyApi.js b/swiggy-telegram-bot/src/swiggyApi.js
-index e2de382..f2167d2 100644
+index e2de382..a766844 100644
 --- a/swiggy-telegram-bot/src/swiggyApi.js
 +++ b/swiggy-telegram-bot/src/swiggyApi.js
 @@ -115,6 +115,8 @@ function parseItemsFromData(data) {
@@ -316,11 +316,19 @@ index e2de382..f2167d2 100644
        productId: candidateId,
        name,
        parentProductId,
-@@ -416,9 +418,12 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -186,6 +188,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+   const tmpProfile = path.join(os.tmpdir(), 'swiggy-bot-' + Math.random().toString(36).slice(2));
+ 
+   const browser = await puppeteer.launch({
++    protocolTimeout: 210000,
+     executablePath: browserPath,
+     headless: 'new',
+     userDataDir: tmpProfile,
+@@ -416,9 +419,12 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
  
        if (m === 'aisles') {
          const stats = { statuses: {}, empty200: 0, lastError: null };
-+        const deadline = Date.now() + 210000;
++        const deadline = Date.now() + 120000;
 +        const expired = () => Date.now() >= deadline || stats.blocked;
          const postJson = async (url, body) => {
            try {
@@ -329,7 +337,7 @@ index e2de382..f2167d2 100644
                method: 'POST',
                headers: makeHeaders(),
                body: JSON.stringify(body),
-@@ -427,6 +432,16 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -427,6 +433,16 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
              const key = String(res.status);
              stats.statuses[key] = (stats.statuses[key] || 0) + 1;
              const json = await res.json().catch(() => null);
@@ -346,7 +354,7 @@ index e2de382..f2167d2 100644
              if (res.status === 200 && json?.data) {
                return { ok: true, status: res.status, json };
              }
-@@ -448,6 +463,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -448,6 +464,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
            let sawThrottle = false;
  
            for (let i = 0; i < entries.length; i++) {
@@ -354,7 +362,7 @@ index e2de382..f2167d2 100644
              const entry = entries[i];
              if (reportProgress && window.onBrowserProgress) {
                await window.onBrowserProgress(i + 1, entries.length, entry.name);
-@@ -476,15 +492,17 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -476,15 +493,17 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
              await pSleep(220 + Math.random() * 130);
            }
  
@@ -378,7 +386,15 @@ index e2de382..f2167d2 100644
                if (res.ok) {
                  res.json._meta = meta;
                  pages.push(res.json);
-@@ -677,7 +695,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -665,6 +684,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+       if (!data?.stats) return;
+       const statuses = data.stats.statuses || {};
+       const hasNon200 = Object.keys(statuses).some((k) => k !== '200');
++      if (data.stats.blocked) console.warn('[SwiggyAPI] Scan stopped early; using partial results');
+       if ((data.rawPages || []).length === 0 || hasNon200 || data.stats.empty200 > 0) {
+         console.warn(
+           `[SwiggyAPI] ${label} (${options.campaignName || mode}) | Origin: ${data.origin} | Pages: ${(data.rawPages || []).length} | Statuses: ${JSON.stringify(statuses)}` +
+@@ -677,7 +697,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
      let scrapedData = await evaluateScrape();
      logBrowserStats(scrapedData, 'Browser scrape');
  
