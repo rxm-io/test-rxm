@@ -6,12 +6,12 @@ on:
     inputs:
       mode:
         type: choice
-        description: Check, send a test summary, approve latest or restore previous version
+        description: Check, send a test summary, approve, dismiss or restore previous version
         required: true
         default: check
-        options: [check, preview, approve, rollback]
+        options: [check, preview, approve, dismiss, rollback]
       sha:
-        description: Full 40-character SHA required for approve or rollback
+        description: Full 40-character SHA required for approve, dismiss or rollback
         type: string
 permissions:
   contents: read
@@ -104,14 +104,17 @@ jobs:
           path: .notice
   activate:
     needs: [inspect, compatibility]
-    if: github.event_name == 'workflow_dispatch' && github.actor_id == '22415095' && github.triggering_actor == 'rxm-io' && (inputs.mode == 'approve' || inputs.mode == 'rollback') && github.run_attempt == 1
+    if: >-
+      always() && !cancelled() && needs.inspect.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && github.actor_id == '22415095' && github.triggering_actor == 'rxm-io' && github.run_attempt == 1 &&
+      (inputs.mode == 'dismiss' || ((inputs.mode == 'approve' || inputs.mode == 'rollback') && needs.compatibility.result == 'success'))
     permissions:
       contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
-      - name: Activate only the approved commit
+      - name: Record owner decision for this exact version
         env:
           EXPECTED: ${{ needs.inspect.outputs.current }}
           TARGET: ${{ needs.inspect.outputs.target }}
@@ -120,5 +123,5 @@ jobs:
           git config user.name github-actions
           git config user.email github-actions[bot]@users.noreply.github.com
           git add -- upstream.json
-          git commit -m "Owner approved $MODE to $TARGET"
+          git commit -m "Owner decision $MODE to $TARGET"
           git push origin HEAD:main

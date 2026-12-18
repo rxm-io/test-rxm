@@ -15,12 +15,12 @@ function counts(s) {
 }
 function plan() {
   const mode = process.env.MODE;
-  if (!['check','preview','approve','rollback'].includes(mode)) throw Error('Unknown mode');
+  if (!['check','preview','approve','dismiss','rollback'].includes(mode)) throw Error('Unknown mode');
   const head = sha(git('rev-parse','HEAD'));
   const target = mode==='rollback' ? sha(pin.previous) : head;
-  if (['approve','rollback'].includes(mode) && (sha(process.env.REQUESTED)!==target || target===pin.current)) throw Error('Version mismatch or no change. Check again.');
+  if (['approve','dismiss','rollback'].includes(mode) && (sha(process.env.REQUESTED)!==target || target===pin.current)) throw Error('Version mismatch or no change. Check again.');
   output('target',target);
-  output('changed',target!==pin.current);
+  output('changed',target!==pin.current && (mode!=='check' || target!==pin.dismissed));
   const range = pin.current+'..'+target;
   const titles = git('log','--no-merges','-5','--format=%h %s',range)
     .split('\n').filter(Boolean).map(t=>'• '+t.replace(/[\p{Cf}\p{Cc}]/gu,' ').slice(0,140));
@@ -47,16 +47,25 @@ async function notify() {
   const changed=target!==pin.current;
   const text=[changed?'🔔 Instamart upstream update':'✅ Instamart update monitor test',
     'Live: '+pin.current.slice(0,7),changed?'Candidate: '+target:'Already on latest version.',
-    Buffer.from(SUMMARY,'base64').toString(),
+    changed ? 'What changed?\n'+Buffer.from(SUMMARY,'base64').toString() : 'No pending changes.',
     RESULT==='success'?'✅ Patch, syntax, config and offline alert tests passed.':'❌ Compatibility check failed. Do not deploy.',
     'Live scanner unchanged. No live scan or security audit.',
     changed?project+'/compare/'+pin.current+'...'+target:null,
     base+'/runs/'+GITHUB_RUN_ID,
-    changed && RESULT==='success'?'Review first. To approve, choose approve and paste the full candidate SHA here: '+base+'/workflows/upstream.yml':null
+    changed ? 'Owner review • GitHub → Run workflow → main\n'+
+      (RESULT==='success'?'approve = install this version\n':'')+
+      'dismiss = skip this version\nPaste the full candidate SHA into sha. No action keeps the live version.' : null
   ].filter(Boolean).join('\n\n');
+  const keyboard=changed?{inline_keyboard:[
+    [{text:'View changes',url:project+'/compare/'+pin.current+'...'+target}],
+    [{text:RESULT==='success'?'Review • Approve / Dismiss':'Review • Dismiss',url:base+'/workflows/upstream.yml'}]
+  ]}:undefined;
+  const payload={chat_id:TELEGRAM_CHAT_ID,text,reply_markup:keyboard,disable_web_page_preview:true};
+  // Only GitHub verifies the owner and records an approval.
+
   const res=await fetch('https://api.telegram.org/bot'+TELEGRAM_BOT_TOKEN+'/sendMessage',{
     method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({chat_id:TELEGRAM_CHAT_ID,text,disable_web_page_preview:true}),signal:AbortSignal.timeout(15000)
+    body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)
   }).catch(()=>{throw Error('Telegram connection failed')});
   if(!res.ok || !(await res.json()).ok) throw Error('Telegram send failed: '+res.status);
   console.log('Telegram accepted the update summary');
@@ -70,7 +79,9 @@ switch(process.argv[2]){
     const next=sha(process.env.TARGET);
     if(pin.current!==process.env.EXPECTED || next!==sha(process.env.REQUESTED) || next===pin.current) throw Error('Stale approval');
     if(process.env.MODE==='rollback' && next!==pin.previous) throw Error('Not previous pin');
-    fs.writeFileSync('upstream.json',JSON.stringify({current:next,previous:pin.current},null,2)+'\n');
+    if(!['approve','rollback','dismiss'].includes(process.env.MODE)) throw Error('Invalid decision');
+    const decision=process.env.MODE==='dismiss'?{...pin,dismissed:next}:{current:next,previous:pin.current};
+    fs.writeFileSync('upstream.json',JSON.stringify(decision,null,2)+'\n');
     break;
   }
   default: throw Error('Unknown operation');
