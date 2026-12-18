@@ -41,9 +41,9 @@ index 0000000..382a559
 +  const i=campaigns.indexOf(campaign);
 +  const last=JSON.parse(read('coverage.json','{}'));
 +  const until=last.workers?.[campaign]?.until||0;
-+  const priority=read('priority.txt','').trim();
++  const priority=new Set(read('priority.txt','').trim().split(/\s+/));
 +  const pending=[...load()].filter(([id,[name,seen,tried]])=>name && now-Math.max(seen,tried)>=1800)
-+    .sort(([a,x],[b,y])=>Number(b===priority)-Number(a===priority)||Math.max(x[1],x[2])-Math.max(y[1],y[2])||a.localeCompare(b));
++    .sort(([a,x],[b,y])=>Number(priority.has(b))-Number(priority.has(a))||Math.max(x[1],x[2])-Math.max(y[1],y[2])||a.localeCompare(b));
 +  return {until,rotate:last.round||0,targets:i<0?[]:pending.slice(i*2,i*2+2).map(([id,[name]])=>({query:name.slice(0,100),target:id}))};
 +}
 +function status(campaign,stats){
