@@ -2,9 +2,9 @@ name: Swiggy Instamart Keyword Deal Hunter
 
 on:
   schedule:
-    # UTC: 09:01, 09:31, ... 23:31, 00:01 IST
-    - cron: '31 3-18 * * *'
-    - cron: '1 4-18 * * *'
+    # UTC: 09:01, 09:31, ... 00:31, 01:01 IST
+    - cron: '31 3-19 * * *'
+    - cron: '1 4-19 * * *'
   workflow_dispatch:
     inputs:
       skip_sync:
