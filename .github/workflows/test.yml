@@ -8,6 +8,7 @@ on:
       - upstream.json
       - upstream.cjs
       - test-alerts.cjs
+      - test-coverage.cjs
       - .github/workflows/test.yml
   workflow_dispatch:
 permissions:
@@ -31,5 +32,8 @@ jobs:
           git -C source apply ../alerts.patch
           cp test-alerts.cjs source/
           node source/test-alerts.cjs
+          cp test-coverage.cjs source/
+          (cd source && node test-coverage.cjs)
           cp delivery.cjs test-delivery.cjs source/
           node source/test-delivery.cjs
+

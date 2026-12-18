@@ -197,7 +197,7 @@ jobs:
             git -C data/ledger fetch --depth=1 origin price-history
             git -C data/ledger checkout --detach FETCH_HEAD
             node swiggy-telegram-bot/src/history.js data/observations
-            git -C data/ledger add prices.jsonl
+            git -C data/ledger add prices.jsonl tracking.jsonl coverage.json missing.tsv
             if git -C data/ledger diff --cached --quiet; then exit 0; fi
             git -C data/ledger commit -m "Prices from run $GITHUB_RUN_ID"
             if git -C data/ledger push origin HEAD:price-history; then exit 0; fi
@@ -225,3 +225,4 @@ jobs:
             sleep 3
           done
           exit 1
+

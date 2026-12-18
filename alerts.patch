@@ -21,11 +21,114 @@ index 0000000..dd6ae38
 +  return item.discount >= threshold || (usual > 0 && item.price <= usual * 0.70);
 +}
 +module.exports = { excluded, qualifies };
+diff --git a/swiggy-telegram-bot/src/coverage.js b/swiggy-telegram-bot/src/coverage.js
+new file mode 100644
+index 0000000..382a559
+--- /dev/null
++++ b/swiggy-telegram-bot/src/coverage.js
+@@ -0,0 +1,65 @@
++const fs=require('node:fs'),path=require('node:path');
++const ledger=path.resolve(__dirname,'../../data/ledger');
++const out=path.resolve(__dirname,'../../data/observations');
++const campaigns=['fresh','grocery','treats','munchies','beverages','personalCare','lifestyle','household','clearance'];
++const read=(name,def)=>fs.existsSync(path.join(ledger,name))?fs.readFileSync(path.join(ledger,name),'utf8'):def;
++function load(){
++  return new Map(read('tracking.jsonl','').split('\n').filter(Boolean).map(line=>{
++    const [id,...data]=JSON.parse(line); return [id,data];
++  }));
++}
++function plan(campaign,now=Math.floor(Date.now()/1000)){
++  const i=campaigns.indexOf(campaign);
++  const last=JSON.parse(read('coverage.json','{}'));
++  const until=last.workers?.[campaign]?.until||0;
++  const priority=read('priority.txt','').trim();
++  const pending=[...load()].filter(([id,[name,seen,tried]])=>name && now-Math.max(seen,tried)>=1800)
++    .sort(([a,x],[b,y])=>Number(b===priority)-Number(a===priority)||Math.max(x[1],x[2])-Math.max(y[1],y[2])||a.localeCompare(b));
++  return {until,rotate:last.round||0,targets:i<0?[]:pending.slice(i*2,i*2+2).map(([id,[name]])=>({query:name.slice(0,100),target:id}))};
++}
++function status(campaign,stats){
++  fs.mkdirSync(out,{recursive:true});
++  fs.writeFileSync(path.join(out,campaign+'.status.json'),JSON.stringify(stats));
++}
++function report(folder,rows,updates){
++  const tracked=load(), workers={},missing=[],rechecked=new Set();
++  const previous=JSON.parse(read('coverage.json','{}'));
++  for(const c of campaigns){
++    const f=path.join(folder,c+'.status.json');
++    const w=workers[c]=fs.existsSync(f)?JSON.parse(fs.readFileSync(f)):{partial:true,missing:true};
++    for(const id of w.attempted||[]){
++      rechecked.add(id);
++      if(tracked.has(id)) tracked.get(id)[2]=w.time;
++    }
++  }
++  for(const [id,row] of rows){
++    const old=tracked.get(id)||['',row.first,0];
++    const update=updates.get(id);
++    if(update){
++      old[0]=update[3]||old[0];
++      old[1]=Math.max(old[1],update[1]);
++    } else missing.push(id);
++    tracked.set(id,old);
++  }
++  const save=(name,text)=>fs.writeFileSync(path.join(ledger,name),text);
++  const ids=[...tracked.keys()].sort();
++  save('tracking.jsonl',ids.map(id=>JSON.stringify([id,...tracked.get(id)])).join('\n')+'\n');
++  const ist=t=>t?new Date((t+19800)*1000).toISOString().slice(0,19).replace('T',' '):'unknown';
++  save('missing.tsv','SKU\tLast price IST\tLast search IST\n'+missing.sort().map(id=>{
++    const [,seen,tried]=tracked.get(id);return [id,ist(seen),ist(tried)].join('\t');
++  }).join('\n')+'\n');
++  const total=rows.size,seen=updates.size;
++  const info={run:process.env.GITHUB_RUN_ID,round:(previous.round||0)+1,total,seen,missing:missing.length,
++    percent:Number((100*seen/Math.max(1,total)).toFixed(2)),partial:Object.values(workers).filter(w=>w.partial).length,
++    rateLimits:Object.values(workers).reduce((n,w)=>n+(w.limits||0),0),
++    searches:rechecked.size,recovered:[...rechecked].filter(id=>updates.has(id)).length,workers};
++  save('coverage.json',JSON.stringify(info,null,2)+'\n');
++  const msg='Coverage '+seen+'/'+total+' ('+info.percent+'%), missing '+missing.length+', partial workers '+info.partial+'/9, rate limits '+info.rateLimits+', rechecked IDs seen '+info.recovered+'/'+info.searches;
++  console.log((info.partial?'::warning::':'')+msg);
++  if(process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,msg+'\n');
++}
++function deferred(c){
++  const f=path.join(out,c+'.status.json');
++  return fs.existsSync(f) && JSON.parse(fs.readFileSync(f)).until>0;
++}
++module.exports={plan,status,report,deferred};
 diff --git a/swiggy-telegram-bot/src/cron-runner.js b/swiggy-telegram-bot/src/cron-runner.js
-index ac0d205..664cc99 100644
+index ac0d205..5dc62ad 100644
 --- a/swiggy-telegram-bot/src/cron-runner.js
 +++ b/swiggy-telegram-bot/src/cron-runner.js
-@@ -139,6 +139,7 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
+@@ -101,7 +101,15 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
+   const name = campaignCfg.name || campaignKey;
+   const tag = campaignCfg.tag || '';
+   const headerName = tag ? `${tag} ${name}` : name;
+-  const subcategories = campaignCfg.subcategories || [];
++  const coverage=require('./coverage');
++  const plan=coverage.plan(campaignKey);
++  if(plan.until>Date.now()/1000){
++    coverage.status(campaignKey,{partial:true,until:plan.until,deferred:true});
++    return true;
++  }
++  const list=campaignCfg.subcategories || [];
++  const start=plan.rotate % Math.max(1,list.length);
++  const subcategories=list.slice(start).concat(list.slice(0,start));
+   const searchKeywords = campaignCfg.searchKeywords || [];
+ 
+   console.log(`\n--- Running ${name} (${subcategories.length} Subcategories, ${searchKeywords.length} Search Keywords) ---`);
+@@ -115,12 +123,14 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
+     try {
+       console.log(`[${campaignKey}] Fetching deals for ${subcategories.length} aisles & ${searchKeywords.length} keywords (attempt ${attempts}/${maxAttempts})...`);
+       items = await fetchEssentialAisleDeals(storeConfig, {
++        targets: plan.targets,
+         subcategories,
+         searchKeywords,
+         campaignName: name,
+         dealType: campaignKey
+       });
+ 
++      if (!items?.length && coverage.deferred(campaignKey)) return true;
+       if (items && items.length > 0) {
+         console.log(`[${campaignKey}] Scraped ${items.length} items across ${subcategories.length} aisles & ${searchKeywords.length} keywords.`);
+         break;
+@@ -139,6 +149,7 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
    }
  
    if (items.length > 0) {
@@ -33,7 +136,7 @@ index ac0d205..664cc99 100644
      const refreshCycle = campaignCfg.refreshCycle || 'daily';
      const weeklyResetDay = campaignCfg.weeklyResetDay !== undefined ? campaignCfg.weeklyResetDay : 1;
      const weeklyCategories = campaignCfg.weeklyCategories || config.weeklyCategories || ['Electronics and Appliances'];
-@@ -175,7 +176,9 @@ async function main() {
+@@ -175,7 +186,9 @@ async function main() {
    await syncToHourMark(skipSync);
  
    let bot = null;
@@ -44,7 +147,7 @@ index ac0d205..664cc99 100644
      bot = new TelegramBot(token, { polling: false });
    } else {
      console.warn('[CronRunner] No TELEGRAM_BOT_TOKEN configured. Will scrape and cache without sending Telegram alerts.');
-@@ -443,6 +446,7 @@ async function main() {
+@@ -443,6 +456,7 @@ async function main() {
          anyWorkerFailed = true;
        } else {
          console.log(`[NOICE] Scraped ${items.length} items.`);
@@ -105,10 +208,10 @@ index a90d2c3..d0c5dcd 100644
  
 diff --git a/swiggy-telegram-bot/src/history.js b/swiggy-telegram-bot/src/history.js
 new file mode 100644
-index 0000000..8ef00f4
+index 0000000..079f7d4
 --- /dev/null
 +++ b/swiggy-telegram-bot/src/history.js
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,87 @@
 +const fs = require('node:fs');
 +const path = require('node:path');
 +const file = path.resolve(__dirname, '../../data/ledger/prices.jsonl');
@@ -158,7 +261,7 @@ index 0000000..8ef00f4
 +    if (!key || !(item.price > 0) || !Number.isFinite(item.price)) continue;
 +    item.history = compare(rows.get(key), item.mrp, time, item.price);
 +    if (item.history) matched++;
-+    observations.push([key, time, item.price]);
++    observations.push([key, time, item.price, item.name]);
 +  }
 +  console.log('[History] Observed', observations.length, 'matched', matched);
 +  if (!observations.length) return;
@@ -171,7 +274,7 @@ index 0000000..8ef00f4
 +  const rows = load();
 +  const updates = new Map();
 +  for (const name of fs.readdirSync(folder).sort()) {
-+    if (name.endsWith('.alerts.json')) continue;
++    if (name.endsWith('.alerts.json') || name.endsWith('.status.json')) continue;
 +    for (const row of JSON.parse(fs.readFileSync(path.join(folder,name),'utf8'))) {
 +      const [key,t,p] = row;
 +      if (typeof key !== 'string' || !Number.isInteger(t) || !(p>0) || !Number.isFinite(p)) throw Error('Invalid observation');
@@ -185,6 +288,7 @@ index 0000000..8ef00f4
 +    row.first = Math.min(t,row.first);
 +    if (!row.samples.some(([ts]) => ts===t)) row.samples.push([t,p]);
 +  }
++  require('./coverage').report(folder,rows,updates);
 +  const cutoff = now()-week;
 +  const lines = [];
 +  for (const [key,row] of rows) {
@@ -313,7 +417,7 @@ index 7836215..c9e7357 100644
  
  module.exports = {
 diff --git a/swiggy-telegram-bot/src/swiggyApi.js b/swiggy-telegram-bot/src/swiggyApi.js
-index e2de382..a766844 100644
+index e2de382..abbd380 100644
 --- a/swiggy-telegram-bot/src/swiggyApi.js
 +++ b/swiggy-telegram-bot/src/swiggyApi.js
 @@ -115,6 +115,8 @@ function parseItemsFromData(data) {
@@ -333,11 +437,12 @@ index e2de382..a766844 100644
      executablePath: browserPath,
      headless: 'new',
      userDataDir: tmpProfile,
-@@ -416,9 +419,12 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -416,9 +419,13 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
  
        if (m === 'aisles') {
          const stats = { statuses: {}, empty200: 0, lastError: null };
 +        const deadline = Date.now() + 120000;
++        stats.attempted=[];
 +        const expired = () => Date.now() >= deadline || stats.blocked;
          const postJson = async (url, body) => {
            try {
@@ -346,7 +451,7 @@ index e2de382..a766844 100644
                method: 'POST',
                headers: makeHeaders(),
                body: JSON.stringify(body),
-@@ -427,6 +433,16 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -427,6 +434,20 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
              const key = String(res.status);
              stats.statuses[key] = (stats.statuses[key] || 0) + 1;
              const json = await res.json().catch(() => null);
@@ -354,8 +459,12 @@ index e2de382..a766844 100644
 +              const status = [403,429].includes(res.status) ? res.status : Number(json.statusCode);
 +              const header = res.headers.get('retry-after');
 +              const retry = Number(header) || Math.max(0,(Date.parse(header)-Date.now())/1000);
-+              if(status===403 || retry>30) stats.blocked=true;
-+              if(retry>0 && retry<=30) await pSleep(retry*1000);
++              stats.limits=(stats.limits||0)+Number(status===429);
++              const delay=Math.max(retry||0, status===403?1800:10);
++              if(status===403 || delay>30 || stats.limits>=3){
++                stats.blocked=true;
++                stats.until=Math.ceil(Date.now()/1000)+delay;
++              } else await pSleep(delay*1000);
 +              const code = 'api'+status;
 +              stats.statuses[code] = (stats.statuses[code] || 0) + 1;
 +              return {ok:false, status, json:null};
@@ -363,15 +472,17 @@ index e2de382..a766844 100644
              if (res.status === 200 && json?.data) {
                return { ok: true, status: res.status, json };
              }
-@@ -448,6 +464,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -448,7 +469,9 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
            let sawThrottle = false;
  
            for (let i = 0; i < entries.length; i++) {
 +            if (expired()) { stats.blocked = true; break; }
              const entry = entries[i];
++            if(entry.target) stats.attempted.push(entry.target);
              if (reportProgress && window.onBrowserProgress) {
                await window.onBrowserProgress(i + 1, entries.length, entry.name);
-@@ -476,15 +493,17 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+             }
+@@ -476,15 +499,17 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
              await pSleep(220 + Math.random() * 130);
            }
  
@@ -395,7 +506,96 @@ index e2de382..a766844 100644
                if (res.ok) {
                  res.json._meta = meta;
                  pages.push(res.json);
-@@ -665,6 +684,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -499,32 +524,8 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+         const filterUrl = `${baseOrigin}/api/instamart/category-listing/filter/v2?storeId=${sid}&primaryStoreId=${pid}&secondaryStoreId=${secid}&pageNo=0&offset=0&page_name=category_listing_filter`;
+         const searchUrl = `${baseOrigin}/api/instamart/search/v2?offset=0&ageConsent=false&voiceSearchTrackingId=&storeId=${sid}&primaryStoreId=${pid}&secondaryStoreId=${secid}`;
+ 
+-        const subPages = await runBatchWithRetry(
+-          opt.subcategories || [],
+-          (item) => ({
+-            url: filterUrl,
+-            body: {
+-              categoryName: item.category,
+-              filterName: item.name,
+-              filterId: item.id,
+-              taxonomyType: item.taxonomyType || 'taxonomy 5',
+-              items_offset: '0',
+-              facets: [],
+-              sortAttribute: 'discountPercentHighToLow'
+-            },
+-            meta: {
+-              category: item.category,
+-              subCategory: item.name,
+-              dealType: opt.dealType || 'essential',
+-              threshold: item.minDiscount || item.threshold,
+-              minDiscount: item.minDiscount || item.threshold
+-            }
+-          }),
+-          true
+-        );
+-
+-        const kwPages = await runBatchWithRetry(
+-          opt.searchKeywords || [],
++        const search = entries => runBatchWithRetry(
++          entries,
+           (kw) => {
+             const queryStr = typeof kw === 'string' ? kw : kw.query;
+             const kwThreshold = typeof kw === 'object' ? (kw.minDiscount || kw.threshold) : null;
+@@ -549,6 +550,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+               meta: {
+                 dealType: opt.dealType || 'essential',
+                 query: queryStr,
++                target: kw.target,
+                 threshold: kwThreshold,
+                 minDiscount: kwThreshold
+               }
+@@ -557,7 +559,36 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+           false
+         );
+ 
+-        return { rawPages: [...subPages, ...kwPages], stats, origin: baseOrigin };
++        const checks=await search(opt.targets||[]);
++        const subPages = await runBatchWithRetry(
++          opt.subcategories || [],
++          (item) => ({
++            url: filterUrl,
++            body: {
++              categoryName: item.category,
++              filterName: item.name,
++              filterId: item.id,
++              taxonomyType: item.taxonomyType || 'taxonomy 5',
++              items_offset: '0',
++              facets: [],
++              sortAttribute: 'discountPercentHighToLow'
++            },
++            meta: {
++              category: item.category,
++              subCategory: item.name,
++              dealType: opt.dealType || 'essential',
++              threshold: item.minDiscount || item.threshold,
++              minDiscount: item.minDiscount || item.threshold
++            }
++          }),
++          true
++        );
++
++        const kwPages = await search(opt.searchKeywords || []);
++        stats.expected=(opt.subcategories||[]).length+(opt.searchKeywords||[]).length;
++        stats.pages=subPages.length+kwPages.length;
++        stats.partial=!!stats.blocked || stats.pages<stats.expected;
++        return { rawPages: [...subPages, ...kwPages, ...checks], stats, origin: baseOrigin };
+       }
+ 
+       if (m === 'keywords') {
+@@ -653,6 +684,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+       return { rawPages: [] };
+     }, mode, sid, pid, secid, {
+       noiceCollections: NOICE_SUB_COLLECTIONS,
++      targets: options.targets,
+       categoryObj: options.categoryObj,
+       keywordItems: options.keywordItems,
+       subcategories: options.subcategories,
+@@ -665,6 +697,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
        if (!data?.stats) return;
        const statuses = data.stats.statuses || {};
        const hasNon200 = Object.keys(statuses).some((k) => k !== '200');
@@ -403,7 +603,7 @@ index e2de382..a766844 100644
        if ((data.rawPages || []).length === 0 || hasNon200 || data.stats.empty200 > 0) {
          console.warn(
            `[SwiggyAPI] ${label} (${options.campaignName || mode}) | Origin: ${data.origin} | Pages: ${(data.rawPages || []).length} | Statuses: ${JSON.stringify(statuses)}` +
-@@ -677,7 +697,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -677,7 +710,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
      let scrapedData = await evaluateScrape();
      logBrowserStats(scrapedData, 'Browser scrape');
  
@@ -412,3 +612,31 @@ index e2de382..a766844 100644
        console.warn(`[SwiggyAPI] 0 pages scraped for ${options.campaignName || mode}; refreshing session and retrying once...`);
        await sleep(4000);
        await page.goto('https://instamart.in', { waitUntil: 'domcontentloaded', timeout: 35000 }).catch((e) => {
+@@ -688,11 +721,19 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+       logBrowserStats(scrapedData, 'Browser recovery scrape');
+     }
+ 
++    if(mode==='aisles'){
++      const st=scrapedData.stats||{};
++      require('./coverage').status(options.dealType,{
++        partial:!!st.partial||!st.expected, expected:st.expected,pages:st.pages,
++        limits:st.limits||0,until:st.until||0,attempted:st.attempted||[],time:Math.floor(Date.now()/1000)
++      });
++    }
+     const resultMap = new Map();
+     for (const pageJson of scrapedData.rawPages || []) {
+       const meta = pageJson._meta || {};
+       const items = parseItemsFromData(pageJson);
+       for (const item of items) {
++        if (meta.target && item.historyKey!==meta.target) continue;
+         if (meta.category) item.category = meta.category;
+         if (meta.subCategory) item.subCategory = meta.subCategory;
+         if (!item.category && meta.dealType) item.category = meta.dealType;
+@@ -1067,6 +1108,7 @@ async function fetchEssentialAisleDeals(storeConfig, options = {}) {
+     try {
+       console.log(`[SwiggyAPI] Scraping ${subcategories.length} aisles & ${searchKeywords.length} keywords for ${campaignName} via Browser...`);
+       return await scrapeWithBrowser('aisles', storeConfig, {
++        targets: options.targets,
+         subcategories,
+         searchKeywords,
+         dealType,
