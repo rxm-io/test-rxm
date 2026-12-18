@@ -2,8 +2,9 @@ name: Swiggy Instamart Keyword Deal Hunter
 
 on:
   schedule:
-    - cron: '1,31 4-18 * * *'
-    - cron: '31 3 * * *'
+    # UTC: 09:01, 09:31, ... 23:31, 00:01 IST
+    - cron: '31 3-18 * * *'
+    - cron: '1 4-18 * * *'
   workflow_dispatch:
     inputs:
       skip_sync:
@@ -14,6 +15,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: instamart-scan
+  cancel-in-progress: false
 
 jobs:
   hunt:
@@ -94,7 +99,9 @@ jobs:
           BRAND_MIN_DISCOUNTS: ${{ secrets.BRAND_MIN_DISCOUNTS }}
           USE_BROWSER: 'true'
           HISTORY_REQUIRED: '1'
-          SKIP_SYNC: ${{ inputs.skip_sync }}
+          # Scheduled jobs already run after the slot. Avoid the upstream
+          # minute-based guard which exits successfully at :26–29 and :56–59.
+          SKIP_SYNC: ${{ github.event_name == 'schedule' || inputs.skip_sync }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           EXTRA_FLAGS=""
