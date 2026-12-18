@@ -304,7 +304,7 @@ index 7836215..a0a8350 100644
  
  module.exports = {
 diff --git a/swiggy-telegram-bot/src/swiggyApi.js b/swiggy-telegram-bot/src/swiggyApi.js
-index e2de382..7227a3b 100644
+index e2de382..f2167d2 100644
 --- a/swiggy-telegram-bot/src/swiggyApi.js
 +++ b/swiggy-telegram-bot/src/swiggyApi.js
 @@ -115,6 +115,8 @@ function parseItemsFromData(data) {
@@ -316,15 +316,74 @@ index e2de382..7227a3b 100644
        productId: candidateId,
        name,
        parentProductId,
-@@ -427,6 +429,11 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+@@ -416,9 +418,12 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+ 
+       if (m === 'aisles') {
+         const stats = { statuses: {}, empty200: 0, lastError: null };
++        const deadline = Date.now() + 210000;
++        const expired = () => Date.now() >= deadline || stats.blocked;
+         const postJson = async (url, body) => {
+           try {
+             const res = await fetch(url, {
++              signal: AbortSignal.timeout(15000),
+               method: 'POST',
+               headers: makeHeaders(),
+               body: JSON.stringify(body),
+@@ -427,6 +432,16 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
              const key = String(res.status);
              stats.statuses[key] = (stats.statuses[key] || 0) + 1;
              const json = await res.json().catch(() => null);
-+            if ([403,429].includes(Number(json?.statusCode))) {
-+              const code = 'api'+json.statusCode;
++            if ([403,429].includes(res.status) || [403,429].includes(Number(json?.statusCode))) {
++              const status = [403,429].includes(res.status) ? res.status : Number(json.statusCode);
++              const header = res.headers.get('retry-after');
++              const retry = Number(header) || Math.max(0,(Date.parse(header)-Date.now())/1000);
++              if(status===403 || retry>30) stats.blocked=true;
++              if(retry>0 && retry<=30) await pSleep(retry*1000);
++              const code = 'api'+status;
 +              stats.statuses[code] = (stats.statuses[code] || 0) + 1;
-+              return {ok:false, status:Number(json.statusCode), json:null};
++              return {ok:false, status, json:null};
 +            }
              if (res.status === 200 && json?.data) {
                return { ok: true, status: res.status, json };
              }
+@@ -448,6 +463,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+           let sawThrottle = false;
+ 
+           for (let i = 0; i < entries.length; i++) {
++            if (expired()) { stats.blocked = true; break; }
+             const entry = entries[i];
+             if (reportProgress && window.onBrowserProgress) {
+               await window.onBrowserProgress(i + 1, entries.length, entry.name);
+@@ -476,15 +492,17 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+             await pSleep(220 + Math.random() * 130);
+           }
+ 
+-          if (failed.length > 0) {
++          if (!expired() && failed.length > 0) {
+             await pSleep(sawThrottle ? 5000 : 1800);
++            let consecutiveBlocks = 0;
+             for (const entry of failed) {
++              if (expired()) { stats.blocked = true; break; }
+               const { url, body, meta } = buildRequest(entry);
+-              let res = await postJson(url, body);
+-              if (!res.ok && (res.status === 429 || res.status === 403 || res.status === 202)) {
+-                await pSleep(3500 + Math.random() * 1500);
+-                res = await postJson(url, body);
+-              }
++              const res = await postJson(url, body);
++              if (res.status === 429 || res.status === 403 || res.status === 202) {
++                if (++consecutiveBlocks >= 3) { stats.blocked = true; break; }
++                await pSleep(4000);
++              } else consecutiveBlocks = 0;
+               if (res.ok) {
+                 res.json._meta = meta;
+                 pages.push(res.json);
+@@ -677,7 +695,7 @@ async function scrapeWithBrowser(mode, storeConfig, options = {}) {
+     let scrapedData = await evaluateScrape();
+     logBrowserStats(scrapedData, 'Browser scrape');
+ 
+-    if (mode === 'aisles' && (scrapedData.rawPages || []).length === 0) {
++    if (mode === 'aisles' && !scrapedData.stats?.blocked && (scrapedData.rawPages || []).length === 0) {
+       console.warn(`[SwiggyAPI] 0 pages scraped for ${options.campaignName || mode}; refreshing session and retrying once...`);
+       await sleep(4000);
+       await page.goto('https://instamart.in', { waitUntil: 'domcontentloaded', timeout: 35000 }).catch((e) => {
