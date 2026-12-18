@@ -5,6 +5,7 @@ const {excluded} = require('./swiggy-telegram-bot/src/alertPolicy');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const day = 86400000;
 const cents = n => Math.round(n*100);
+const istDay = ms => Math.floor((ms + 330*60000) / day);
 function key(d) {
   const identity = d.historyKey || d.skuId || d.productId || d.name;
   const pack = String(d.pack || '').toLowerCase().replace(/[×*]/g,'x').replace(/\s+/g,'');
@@ -41,6 +42,10 @@ async function deliver(deals,state,request,save,pause=sleep,now=Date.now()) {
     if(!row.sent && !row.failed && d.previous?.price>0) row.sent=d.previous;
     const prior=row.sent;
     const price=cents(d.price);
+    // Within one IST day only a strictly better price can trigger another alert.
+    if(prior && istDay(prior.time)===istDay(now) && price>=cents(prior.price)){
+      skipped++;continue;
+    }
     const cooldown=(d.cooldown || 3)*day;
     const high=d.history?.rebound;
     const returned=Boolean(prior && high && high.time>prior.time && high.time<now &&

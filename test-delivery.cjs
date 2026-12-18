@@ -26,10 +26,18 @@ async function test(){
     }
     assert.deepEqual(actual,expected);
   }
-  await scenario([110,110,110,50,50,50,110,110,40,40,40,110,40,40],[50,40,40]);
-  await scenario([110,110,110,40,40,40,40,41,40,110,40,40],[40,40]);
+  await scenario([110,110,110,50,50,50,110,110,40,40,40,110,40,40],[50,40]);
+  await scenario([110,110,110,40,40,40,40,41,40,110,40,40],[40]);
   await scenario([110,110,110,50,40,40,40],[50,40]);
   await scenario([110,110,110,40,40,40,40,40,40],[40]);
+  await scenario([110,110,110,50,110,40,110,50],[50,40]);
+  const midnight=Date.parse('2026-12-19T00:00:00+05:30');
+  const previous={time:midnight-3600000,price:50};
+  const back={...a,previous,history:{...a.history,rebound:{time:midnight-600000,price:110}}};
+  const ledger={};
+  assert.equal((await deliver([back],ledger,()=>ok,noop,noop,midnight-1)).skipped,1);
+  assert.equal((await deliver([back],JSON.parse(JSON.stringify(ledger)),()=>ok,noop,noop,midnight)).sent,1);
+  assert.equal((await deliver([a],ledger,()=>ok,noop,noop,midnight)).skipped,1);
   assert.notEqual(key(a),key({...a,pack:'500 g'}));
   assert.equal(key(a),key({...a,pack:'500g × 3'}));
   const state={};
