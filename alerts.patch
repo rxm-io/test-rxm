@@ -444,8 +444,7 @@ index e2de382..22cf22c 100644
 +        const deadline = Date.now() + 120000;
 +        stats.attempted=[];
 +        const expired = () => Date.now() >= deadline || stats.blocked;
--        const postJson = async (url, body) => {
-+        const postJson = async (url, body) => { if(opt.trial) await pSleep(600 + Math.random()*200);
+         const postJson = async (url, body) => {
            try {
              const res = await fetch(url, {
 +              signal: AbortSignal.timeout(15000),
@@ -593,7 +592,7 @@ index e2de382..22cf22c 100644
        return { rawPages: [] };
      }, mode, sid, pid, secid, {
        noiceCollections: NOICE_SUB_COLLECTIONS,
-+      targets: options.targets, trial: process.env.SCAN_TRIAL === 'true',
++      targets: options.targets,
        categoryObj: options.categoryObj,
        keywordItems: options.keywordItems,
        subcategories: options.subcategories,
