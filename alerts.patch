@@ -433,7 +433,7 @@ index e2de382..22cf22c 100644
    const tmpProfile = path.join(os.tmpdir(), 'swiggy-bot-' + Math.random().toString(36).slice(2));
  
    const browser = await puppeteer.launch({
-+    protocolTimeout: process.env.SCAN_TRIAL === 'true' ? 390000 : 210000,
++    protocolTimeout: 210000,
      executablePath: browserPath,
      headless: 'new',
      userDataDir: tmpProfile,
@@ -441,7 +441,7 @@ index e2de382..22cf22c 100644
  
        if (m === 'aisles') {
          const stats = { statuses: {}, empty200: 0, lastError: null };
-+        const deadline = Date.now() + (opt.trial ? 300000 : 120000);
++        const deadline = Date.now() + 120000;
 +        stats.attempted=[];
 +        const expired = () => Date.now() >= deadline || stats.blocked;
          const postJson = async (url, body) => {
@@ -592,7 +592,7 @@ index e2de382..22cf22c 100644
        return { rawPages: [] };
      }, mode, sid, pid, secid, {
        noiceCollections: NOICE_SUB_COLLECTIONS,
-+      targets: options.targets, trial: process.env.SCAN_TRIAL === 'true',
++      targets: options.targets,
        categoryObj: options.categoryObj,
        keywordItems: options.keywordItems,
        subcategories: options.subcategories,
