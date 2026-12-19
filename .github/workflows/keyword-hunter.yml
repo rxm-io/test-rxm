@@ -27,7 +27,18 @@ jobs:
     timeout-minutes: 2
     outputs:
       skip: ${{ steps.check.outputs.skip }}
+      parallel: ${{ steps.trial.outputs.parallel }}
     steps:
+      - id: trial
+        name: Select concurrency for the 19 December 11:31 IST trial
+        run: |
+          now=$(date -u +%s)
+          parallel=6
+          if (( now >= $(date -ud '2026-12-19 06:00:00' +%s) && now < $(date -ud '2026-12-19 06:25:00' +%s) )); then
+            parallel=3
+          fi
+          echo "parallel=$parallel" >> "$GITHUB_OUTPUT"
+          echo "Concurrent workers: $parallel" >> "$GITHUB_STEP_SUMMARY"
       - id: check
         if: github.event_name == 'schedule'
         env:
@@ -48,7 +59,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: ${{ fromJSON(needs.slot.outputs.parallel) }}
       matrix:
         worker: [fresh, grocery, treats, munchies, beverages, personal, lifestyle, household, clearance]
     steps:
@@ -101,6 +112,7 @@ jobs:
       - name: Run ${{ matrix.worker }} Deal Hunter
         working-directory: swiggy-telegram-bot
         env:
+          SCAN_TRIAL: ${{ needs.slot.outputs.parallel == '3' }}
           COLLECT_ALERTS: '1'
           SWIGGY_STORE_ID: ${{ secrets.SWIGGY_STORE_ID }}
           SWIGGY_PRIMARY_STORE_ID: ${{ secrets.SWIGGY_PRIMARY_STORE_ID }}
