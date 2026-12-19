@@ -27,7 +27,21 @@ jobs:
     timeout-minutes: 2
     outputs:
       skip: ${{ steps.check.outputs.skip }}
+      parallel: ${{ steps.trial.outputs.parallel }}
     steps:
+      - id: trial
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          parallel=6
+          start=$(date -ud '2026-12-19 07:30:00' +%s)
+          end=$(date -ud '2026-12-19 07:55:00' +%s)
+          now=$(date +%s)
+          if (( now >= start && now < end )); then
+            parallel=9
+          fi
+          echo "parallel=$parallel" >> "$GITHUB_OUTPUT"
+          echo "Concurrent worker limit: $parallel" >> "$GITHUB_STEP_SUMMARY"
       - id: check
         if: github.event_name == 'schedule'
         env:
@@ -48,7 +62,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: ${{ fromJSON(needs.slot.outputs.parallel) }}
       matrix:
         worker: [fresh, grocery, treats, munchies, beverages, personal, lifestyle, household, clearance]
     steps:
@@ -101,6 +115,7 @@ jobs:
       - name: Run ${{ matrix.worker }} Deal Hunter
         working-directory: swiggy-telegram-bot
         env:
+          SCAN_TRIAL: ${{ needs.slot.outputs.parallel == '9' }}
           COLLECT_ALERTS: '1'
           SWIGGY_STORE_ID: ${{ secrets.SWIGGY_STORE_ID }}
           SWIGGY_PRIMARY_STORE_ID: ${{ secrets.SWIGGY_PRIMARY_STORE_ID }}
@@ -138,7 +153,7 @@ jobs:
           STATE_KEY: ${{ secrets.STATE_KEY }}
       - name: Save Deal Cache
         uses: actions/cache/save@v4
-        if: always() && steps.seal.outcome == 'success'
+        if: always() && steps.seal.outcome == 'success' && needs.slot.outputs.parallel != '9'
         with:
           path: swiggy-telegram-bot/data/**/*.enc
           key: deal-cache-${{ matrix.worker }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -191,6 +206,11 @@ jobs:
             done
           done
           if ! compgen -G 'data/observations/*.json' >/dev/null; then exit 0; fi
+          if [[ "${{ needs.slot.outputs.parallel }}" == "9" ]]; then
+            node swiggy-telegram-bot/src/history.js data/observations
+            echo 'Preview only. No history or alert writes.'
+            exit 0
+          fi
           git -C data/ledger config user.name github-actions
           git -C data/ledger config user.email github-actions[bot]@users.noreply.github.com
           for attempt in 1 2 3; do
@@ -205,6 +225,7 @@ jobs:
           exit 1
       - name: Deliver unique deals after combining workers
         id: delivery
+        if: needs.slot.outputs.parallel != '9'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
