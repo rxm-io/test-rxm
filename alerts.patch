@@ -147,6 +147,24 @@ index ac0d205..5dc62ad 100644
      bot = new TelegramBot(token, { polling: false });
    } else {
      console.warn('[CronRunner] No TELEGRAM_BOT_TOKEN configured. Will scrape and cache without sending Telegram alerts.');
+@@ -198,13 +211,13 @@
+   });
+   const timeString = timeFormatter.format(new Date()) + ' IST';
+ 
+-  // Active Operating Window for Scheduled Runs: 9:01 AM to 12:01 AM midnight IST
+-  // (Hours 9 to 23, plus Hour 0 up to 12:15 AM)
+-  const isWithinHours = (istHours >= 9 && istHours <= 23) || (istHours === 0 && istMinutes <= 15);
++  // Match the scheduled workflow, including the final 01:01 slot and its grace period.
++  const minuteOfDay = istHours * 60 + istMinutes;
++  const isWithinHours = minuteOfDay >= 541 || minuteOfDay <= 75;
+   const isGitHubScheduled = process.env.GITHUB_EVENT_NAME === 'schedule';
+ 
+   if (isGitHubScheduled && !isWithinHours) {
+-    console.log(`[CronRunner] Outside active operating window (9:01 AM - 12:01 AM IST). Current time: ${istHours}:${String(istMinutes).padStart(2, '0')} IST. Exiting.`);
++    console.log(`[CronRunner] Outside active operating window (9:01 AM - 1:15 AM IST). Current time: ${istHours}:${String(istMinutes).padStart(2, '0')} IST. Exiting.`);
+     process.exit(0);
+   }
+ 
 @@ -443,6 +456,7 @@ async function main() {
          anyWorkerFailed = true;
        } else {

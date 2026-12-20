@@ -15,3 +15,13 @@ assert(!qualifies({...deal,history:null,discount:45},70));
 let calls = 0;
 sendDealAlert({sendMessage(){calls++;}}, 1, {name:'Santa Claus costume'}).then(()=>assert.equal(calls,0));
 console.log('Alert tests passed');
+
+const runner = require('node:fs').readFileSync(require('node:path').join(__dirname,'swiggy-telegram-bot/src/cron-runner.js'),'utf8');
+const windowCode = runner.slice(runner.indexOf('const minuteOfDay ='),runner.lastIndexOf('const isGitHubScheduled ='));
+const within = require('node:vm').runInNewContext('(istHours,istMinutes)=>{'+windowCode+'return isWithinHours;}');
+for(let m=0;m<1440;m++){
+  const h=Math.floor(m/60), min=m%60;
+  assert.equal(within(h,min),h===0 || (h===1 && min<=15) || h>9 || (h===9 && min>=1), 'IST minute '+m);
+}
+console.log('All 1440 IST schedule minutes passed');
+
