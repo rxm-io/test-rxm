@@ -92,7 +92,12 @@ async function main(){
       body:JSON.stringify({chat_id:chat,text,parse_mode:'HTML',disable_web_page_preview:true}),
       signal:AbortSignal.timeout(15000)
     });
-    return res.json().catch(()=>({error_code:res.status}));
+    const receipt=await res.json().catch(()=>({error_code:res.status}));
+    if(receipt.ok && receipt.result?.message_id){
+      await require('./members.cjs').broadcast({chat_id:chat,text,parse_mode:'HTML',disable_web_page_preview:true},token)
+        .catch(()=>console.warn('::warning::Subscriber delivery unavailable'));
+    }
+    return receipt;
   };
   const result=await deliver(deals,state,request,data=>{
     fs.writeFileSync(file+'.tmp',JSON.stringify(data));
