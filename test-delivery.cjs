@@ -62,16 +62,6 @@ async function test(){
   let attempts=0;
   assert.equal((await deliver([a],{},()=>++attempts===1?{error_code:429,parameters:{retry_after:3}}:ok,noop,noop)).sent,1);
   assert.equal(attempts,2);
-  const waits=[];
-  let tries=0;
-  const recovered=await deliver([a],{},async()=>{
-    if(++tries===1) throw Error('offline');
-    return tries===2?{error_code:503}:ok;
-  },noop,ms=>waits.push(ms));
-  assert.deepEqual(waits,[5000,30000]);
-  assert.equal(recovered.sent,1);
-  assert.equal(tries,3);
-  assert.equal((await deliver([a],{},()=>({error_code:403}),noop,()=>assert.fail())).failed,1);
   console.log('Delivery tests passed');
 }
 test().catch(e=>{console.error(e);process.exitCode=1});

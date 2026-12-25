@@ -18,12 +18,9 @@ async function send(text, request, pause) {
     if(result?.ok && result.result?.message_id) return true;
     const code=Number(result?.error_code || 0);
     console.warn('[Telegram] No receipt, attempt',i+1,'status',code || 'network');
-    if(i===2 || (code>0 && code<500 && code!==429 && code!==408)) break;
-    // Space out the existing three attempts when Telegram is unreachable.
-    const backoff=code===0 || code===408 || code>=500 ? [5,30] : [2,5];
-    const seconds=Math.max(backoff[i],Number(result?.parameters?.retry_after || 0));
-    if(!Number.isFinite(seconds) || seconds>60) break;
-    console.log('[Telegram] Retrying unconfirmed message in',seconds,'seconds');
+    if(i===2 || (code>0 && code<500 && code!==429)) break;
+    const seconds=Math.max(i===0?2:5,Number(result?.parameters?.retry_after || 0));
+    if(seconds>60) break;
     await pause(seconds*1000);
   }
   return false;
